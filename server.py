@@ -1,0 +1,256 @@
+import json
+import os
+import sqlite3
+import threading
+import time
+from functools import wraps
+from pathlib import Path
+
+import requests
+from flask import Flask, jsonify, request
+
+app = Flask(__name__)
+DB_PATH = os.getenv("DATABASE_PATH", "azzam_vip.sqlite3")
+BRIDGE_TOKEN = os.getenv("BRIDGE_TOKEN", "")
+TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+ALLOWED_CHAT = str(os.getenv("TELEGRAM_ALLOWED_CHAT_ID", "")).strip()
+POLL_SECONDS = max(1, int(os.getenv("POLL_SECONDS", "2")))
+BOT_API = f"https://api.telegram.org/bot{TG_TOKEN}" if TG_TOKEN else ""
+_poll_started = False
+_poll_lock = threading.Lock()
+
+
+def db():
+    Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(DB_PATH, timeout=20)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def init_db():
+    with db() as con:
+        con.execute("""CREATE TABLE IF NOT EXISTS commands (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat_id TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            created_at INTEGER NOT NULL,
+            result TEXT
+        )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS updates (
+            update_id INTEGER PRIMARY KEY
+        )""")
+        con.commit()
+
+
+def bridge_auth(fn):
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        supplied = request.headers.get("Authorization", "")
+        if not BRIDGE_TOKEN or supplied != f"Bearer {BRIDGE_TOKEN}":
+            return jsonify(ok=False, error="unauthorized"), 401
+        return fn(*args, **kwargs)
+    return wrapped
+
+
+def send_telegram(chat_id, text):
+    if not BOT_API:
+        return
+    try:
+        requests.post(BOT_API + "/sendMessage",
+                      json={"chat_id": chat_id, "text": text},
+                      timeout=10)
+    except requests.RequestException:
+        app.logger.exception("Telegram send failed")
+
+
+def enqueue(chat_id, payload):
+    with db() as con:
+        cur = con.execute(
+            "INSERT INTO commands(chat_id,payload,created_at) VALUES(?,?,?)",
+            (str(chat_id), json.dumps(payload, ensure_ascii=False), int(time.time())))
+        con.commit()
+        return cur.lastrowid
+
+
+def parse_command(text):
+    raw = " ".join((text or "").strip().split())
+    low = raw.lower()
+    if not raw:
+        return None, "أرسل أمراً واضحاً."
+
+    # Format: BUY XAUUSD ENTRY TP SL / SELL XAUUSD ENTRY TP SL
+    parts = raw.replace("،", " ").split()
+    side = parts[0].upper() if parts else ""
+    if side in ("BUY", "SELL", "شراء", "بيع"):
+        direction = "BUY" if side in ("BUY", "شراء") else "SELL"
+        nums = []
+        for item in parts[1:]:
+            try:
+                nums.append(float(item))
+            except ValueError:
+                continue
+        if len(nums) >= 3:
+            return {"action":"OPEN", "side":direction, "symbol":"XAUUSD",
+                    "entry":nums[0], "tp":nums[1], "sl":nums[2]}, None
+        if len(nums) == 0 and ("مباشر" in low or len(parts) <= 3):
+            return {"action":"OPEN_MARKET", "side":direction, "symbol":"XAUUSD",
+                    "tp_points":10, "sl_points":10}, None
+        return None, "الصيغة: BUY XAUUSD ENTRY TP SL أو BUY مباشر"
+
+    if "دخول مباشر" in raw or "مباشر" in raw:
+        direction = "BUY" if ("شراء" in raw or "buy" in low) else "SELL"
+        return {"action":"OPEN_MARKET", "side":direction, "symbol":"XAUUSD",
+                "tp_points":10, "sl_points":10}, None
+
+    if "حالة" in raw or "الصفقات المفتوحة" in raw:
+        return {"action":"STATUS"}, None
+    if "الرصيد" in raw or "الحساب" in raw:
+        return {"action":"ACCOUNT"}, None
+    if "إيقاف الناسخ" in raw:
+        return {"action":"PAUSE"}, None
+    if "استئناف الناسخ" in raw or "تشغيل الناسخ" in raw:
+        return {"action":"RESUME"}, None
+    if "إغلاق جميع" in raw:
+        return {"action":"CLOSE_ALL"}, None
+    if "إغلاق شراء" in raw:
+        return {"action":"CLOSE_SIDE", "side":"BUY"}, None
+    if "إغلاق بيع" in raw:
+        return {"action":"CLOSE_SIDE", "side":"SELL"}, None
+    if "تأمين الدخول" in raw or "نقل الاستوب للتعادل" in raw:
+        return {"action":"PROTECT_ALL"}, None
+    if "تعديل الاستوب" in raw or "تعديل وقف" in raw:
+        nums = [float(x) for x in parts if _is_number(x)]
+        if nums:
+            return {"action":"MODIFY_SL", "ticket":int(nums[0]) if len(nums)>1 else 0,
+                    "price":nums[-1]}, None
+    if "تعديل الهدف" in raw or "تعديل tp" in low:
+        nums = [float(x) for x in parts if _is_number(x)]
+        if nums:
+            return {"action":"MODIFY_TP", "ticket":int(nums[0]) if len(nums)>1 else 0,
+                    "price":nums[-1]}, None
+    if "إلغاء جميع المعلقات" in raw:
+        return {"action":"CANCEL_PENDING_ALL"}, None
+    if "إلغاء المعلق" in raw:
+        nums = [int(float(x)) for x in parts if _is_number(x)]
+        return {"action":"CANCEL_PENDING", "ticket":nums[0] if nums else 0}, None
+    return None, "الأمر غير معروف. استخدم BUY/SELL أوامر الإدارة المعتمدة."
+
+
+def _is_number(value):
+    try:
+        float(value)
+        return True
+    except ValueError:
+        return False
+
+
+def handle_update(update):
+    msg = update.get("message") or update.get("edited_message") or {}
+    chat = msg.get("chat", {})
+    chat_id = str(chat.get("id", ""))
+    text_in = msg.get("text", "")
+    if not chat_id or not text_in:
+        return
+    if ALLOWED_CHAT and chat_id != ALLOWED_CHAT:
+        send_telegram(chat_id, "غير مصرح لك باستخدام AZZAM_VIP.")
+        return
+    payload, error = parse_command(text_in)
+    if error:
+        send_telegram(chat_id, error)
+        return
+    command_id = enqueue(chat_id, payload)
+    send_telegram(chat_id, f"تم استلام الأمر #{command_id}، بانتظار تأكيد منصة MT5.")
+
+
+def telegram_loop():
+    offset = None
+    while True:
+        try:
+            params = {"timeout": 25}
+            if offset is not None:
+                params["offset"] = offset
+            response = requests.get(BOT_API + "/getUpdates", params=params, timeout=35)
+            response.raise_for_status()
+            for item in response.json().get("result", []):
+                offset = item["update_id"] + 1
+                try:
+                    handle_update(item)
+                except Exception:
+                    app.logger.exception("Telegram update failed")
+        except Exception:
+            app.logger.exception("Telegram polling error")
+            time.sleep(5)
+
+
+@app.get("/")
+def index():
+    return jsonify(service="AZZAM_VIP", status="running", mode="bridge")
+
+
+@app.get("/health")
+def health():
+    try:
+        with db() as con:
+            con.execute("SELECT 1").fetchone()
+        return jsonify(ok=True, service="AZZAM_VIP", database=True)
+    except Exception as exc:
+        app.logger.exception("Health check failed")
+        return jsonify(ok=False, error=str(exc)), 500
+
+
+@app.get("/bridge/next")
+@bridge_auth
+def bridge_next():
+    with db() as con:
+        row = con.execute(
+            "SELECT id,payload FROM commands WHERE status='queued' ORDER BY id LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return jsonify(ok=True, command=None)
+        con.execute("UPDATE commands SET status='sent' WHERE id=?", (row["id"],))
+        con.commit()
+        return jsonify(ok=True, command={"id":row["id"], "payload":json.loads(row["payload"])})
+
+
+@app.post("/bridge/result")
+@bridge_auth
+def bridge_result():
+    data = request.get_json(silent=True) or {}
+    command_id = data.get("id")
+    result = data.get("result")
+    if not isinstance(command_id, int) or result is None:
+        return jsonify(ok=False, error="id and result are required"), 400
+    with db() as con:
+        row = con.execute("SELECT chat_id FROM commands WHERE id=?", (command_id,)).fetchone()
+        if row is None:
+            return jsonify(ok=False, error="command_not_found"), 404
+        con.execute("UPDATE commands SET status='completed',result=? WHERE id=?",
+                    (json.dumps(result, ensure_ascii=False), command_id))
+        con.commit()
+    message = result.get("message", "تم استلام نتيجة MT5.") if isinstance(result, dict) else str(result)
+    send_telegram(row["chat_id"], message)
+    return jsonify(ok=True)
+
+
+@app.get("/bridge/status")
+@bridge_auth
+def bridge_status():
+    with db() as con:
+        rows = con.execute("SELECT status,COUNT(*) AS n FROM commands GROUP BY status").fetchall()
+    return jsonify(ok=True, counts={r["status"]:r["n"] for r in rows})
+
+
+def start_telegram():
+    global _poll_started
+    if not BOT_API or not ALLOWED_CHAT:
+        app.logger.warning("Telegram polling disabled: bot token or allowed chat ID missing")
+        return
+    with _poll_lock:
+        if not _poll_started:
+            threading.Thread(target=telegram_loop, daemon=True, name="telegram-poll").start()
+            _poll_started = True
+
+
+init_db()
+start_telegram()
