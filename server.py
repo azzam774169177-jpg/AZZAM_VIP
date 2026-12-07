@@ -106,59 +106,85 @@ def parse_command(text):
     if slash in aliases:
         return aliases[slash], None
 
+    # Structured Arabic channel signal:
+    # صفقة شراء الذهب XAUUSD / الدخول: 3768 / هدفك: 3778 / استوبك: 3758
+    if "صفقة" in raw and ("شراء" in raw or "بيع" in raw):
+        direction = "BUY" if "شراء" in raw else "SELL"
+        values = {}
+        for key, labels in {
+            "entry": ("الدخول", "دخول"),
+            "tp": ("هدفك", "الهدف", "هدف"),
+            "sl": ("استوبك", "الاستوب", "وقف الخسارة", "ستوب"),
+        }.items():
+            for label in labels:
+                match = re.search(rf"{re.escape(label)}\\s*[:：]?\\s*(-?\\d+(?:[.,]\\d+)?)", raw)
+                if match:
+                    values[key] = float(match.group(1).replace(",", "."))
+                    break
+        if not all(k in values for k in ("entry", "tp", "sl")):
+            return None, "الإشارة غير مكتملة. أرسل الدخول والهدف والاستوب بأرقام واضحة."
+        if values["entry"] <= 0 or values["tp"] <= 0 or values["sl"] <= 0:
+            return None, "أسعار الإشارة يجب أن تكون أكبر من صفر."
+        if direction == "BUY" and not (values["sl"] < values["entry"] < values["tp"]):
+            return None, "إشارة الشراء غير صحيحة: يجب أن يكون الاستوب أقل من الدخول والهدف أعلى منه."
+        if direction == "SELL" and not (values["tp"] < values["entry"] < values["sl"]):
+            return None, "إشارة البيع غير صحيحة: يجب أن يكون الهدف أقل من الدخول والاستوب أعلى منه."
+        return {"action": "OPEN", "side": direction, "symbol": "XAUUSD",
+                "entry": values["entry"], "tp": values["tp"], "sl": values["sl"]}, None
+
     side = parts[0].upper() if parts else ""
     if side in ("BUY", "SELL", "شراء", "بيع"):
         direction = "BUY" if side in ("BUY", "شراء") else "SELL"
         nums = []
         for item in parts[1:]:
             try:
-                nums.append(float(item))
+                nums.append(float(item.replace(",", ".")))
             except ValueError:
                 continue
         if len(nums) >= 3:
-            return {"action":"OPEN", "side":direction, "symbol":"XAUUSD",
-                    "entry":nums[0], "tp":nums[1], "sl":nums[2]}, None
+            return {"action": "OPEN", "side": direction, "symbol": "XAUUSD",
+                    "entry": nums[0], "tp": nums[1], "sl": nums[2]}, None
         if len(nums) == 0 and ("مباشر" in low or len(parts) <= 3):
-            return {"action":"OPEN_MARKET", "side":direction, "symbol":"XAUUSD",
-                    "tp_points":10, "sl_points":10}, None
+            return {"action": "OPEN_MARKET", "side": direction, "symbol": "XAUUSD",
+                    "tp_points": 10, "sl_points": 10}, None
         return None, "الصيغة: BUY XAUUSD ENTRY TP SL أو BUY مباشر"
 
     if "دخول مباشر" in raw or "مباشر" in raw:
         direction = "BUY" if ("شراء" in raw or "buy" in low) else "SELL"
-        return {"action":"OPEN_MARKET", "side":direction, "symbol":"XAUUSD",
-                "tp_points":10, "sl_points":10}, None
+        return {"action": "OPEN_MARKET", "side": direction, "symbol": "XAUUSD",
+                "tp_points": 10, "sl_points": 10}, None
 
     if "حالة" in raw or "الصفقات المفتوحة" in raw:
-        return {"action":"STATUS"}, None
+        return {"action": "STATUS"}, None
     if "الرصيد" in raw or "الحساب" in raw:
-        return {"action":"ACCOUNT"}, None
+        return {"action": "ACCOUNT"}, None
     if "إيقاف الناسخ" in raw:
-        return {"action":"PAUSE"}, None
+        return {"action": "PAUSE"}, None
     if "استئناف الناسخ" in raw or "تشغيل الناسخ" in raw:
-        return {"action":"RESUME"}, None
+        return {"action": "RESUME"}, None
     if "إغلاق جميع" in raw:
-        return {"action":"CLOSE_ALL"}, None
+        return {"action": "CLOSE_ALL"}, None
     if "إغلاق شراء" in raw:
-        return {"action":"CLOSE_SIDE", "side":"BUY"}, None
+        return {"action": "CLOSE_SIDE", "side": "BUY"}, None
     if "إغلاق بيع" in raw:
-        return {"action":"CLOSE_SIDE", "side":"SELL"}, None
+        return {"action": "CLOSE_SIDE", "side": "SELL"}, None
     if "تأمين الدخول" in raw or "نقل الاستوب للتعادل" in raw:
-        return {"action":"PROTECT_ALL"}, None
+        return {"action": "PROTECT_ALL"}, None
     if "تعديل الاستوب" in raw or "تعديل وقف" in raw:
-        nums = [float(x) for x in parts if _is_number(x)]
+        nums = [float(x.replace(",", ".")) for x in parts if _is_number(x)]
         if nums:
-            return {"action":"MODIFY_SL", "ticket":int(nums[0]) if len(nums)>1 else 0,
-                    "price":nums[-1]}, None
+            return {"action": "MODIFY_SL", "ticket": int(nums[0]) if len(nums)>1 else 0,
+                    "price": nums[-1]}, None
     if "تعديل الهدف" in raw or "تعديل tp" in low:
-        nums = [float(x) for x in parts if _is_number(x)]
+        nums = [float(x.replace(",", ".")) for x in parts if _is_number(x)]
         if nums:
-            return {"action":"MODIFY_TP", "ticket":int(nums[0]) if len(nums)>1 else 0,
-                    "price":nums[-1]}, None
+            return {"action": "MODIFY_TP", "ticket": int(nums[0]) if len(nums)>1 else 0,
+                    "price": nums[-1]}, None
     if "إلغاء جميع المعلقات" in raw:
-        return {"action":"CANCEL_PENDING_ALL"}, None
+        return {"action": "CANCEL_PENDING_ALL"}, None
     if "إلغاء المعلق" in raw:
         nums = [int(float(x)) for x in parts if _is_number(x)]
-        return {"action":"CANCEL_PENDING", "ticket":nums[0] if nums else 0}, None
+        return {"action": "CANCEL_PENDING", "ticket": nums[0] if nums else 0}, None
     return None, "الأمر غير معروف. استخدم BUY/SELL أوامر الإدارة المعتمدة."
 
 
