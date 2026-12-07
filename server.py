@@ -201,10 +201,16 @@ def telegram_webhook():
 
 
 def register_webhook():
-    secret = webhook_secret()
-    if not BOT_API or not secret:
-        app.logger.warning("Telegram webhook not configured: bot token or bridge token missing")
+    """Register Telegram webhook and log a sanitized, actionable result."""
+    if not TG_TOKEN:
+        app.logger.error("Telegram setup: TELEGRAM_BOT_TOKEN is missing")
         return
+    if not BRIDGE_TOKEN:
+        app.logger.error("Telegram setup: BRIDGE_TOKEN is missing")
+        return
+
+    secret = webhook_secret()
+    app.logger.info("Telegram setup: registering webhook at %s", WEBHOOK_URL)
     try:
         response = requests.post(
             BOT_API + "/setWebhook",
@@ -214,15 +220,34 @@ def register_webhook():
                 "allowed_updates": ["message", "edited_message", "channel_post", "edited_channel_post"],
                 "drop_pending_updates": False,
             },
-            timeout=15,
+            timeout=20,
         )
-        data = response.json()
-        if response.ok and data.get("ok"):
-            app.logger.info("Telegram webhook registered")
+        try:
+            data = response.json()
+        except ValueError:
+            data = {}
+        if response.ok and data.get("ok") is True:
+            app.logger.info("Telegram setup: setWebhook succeeded")
         else:
-            app.logger.error("Telegram setWebhook rejected (HTTP %s)", response.status_code)
-    except (requests.RequestException, ValueError):
-        app.logger.exception("Telegram webhook registration failed")
+            # Never log the request URL or bot token.
+            description = str(data.get("description", "non-JSON Telegram response"))[:300]
+            app.logger.error(
+                "Telegram setup: setWebhook failed (HTTP %s): %s",
+                response.status_code, description
+            )
+            return
+
+        info_response = requests.get(BOT_API + "/getWebhookInfo", timeout=15)
+        info = info_response.json() if info_response.ok else {}
+        result = info.get("result", {}) if info.get("ok") else {}
+        app.logger.info(
+            "Telegram setup: webhook verification url_matches=%s pending_updates=%s last_error=%s",
+            result.get("url") == WEBHOOK_URL,
+            result.get("pending_update_count", "unknown"),
+            str(result.get("last_error_message", ""))[:250] or "none",
+        )
+    except (requests.RequestException, ValueError) as exc:
+        app.logger.error("Telegram setup: registration/verification network error: %s", type(exc).__name__)
 
 
 @app.get("/")
