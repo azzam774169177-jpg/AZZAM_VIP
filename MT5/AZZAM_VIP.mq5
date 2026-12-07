@@ -21,8 +21,6 @@ input int    RequestTimeoutMs    = 7000;
 input int    MaxDeviationPoints  = 30;
 input bool   EnableLiveTrading   = false; // Enable only after successful compile and demo verification.
 input bool   EnableStagedProfit  = true;
-input double TP1_ClosePercent    = 33.0;
-input double TP2_ClosePercent    = 50.0;
 
 bool g_paused=false;
 bool g_busy=false;
@@ -272,6 +270,7 @@ bool OpenAtEntry(const string side,double lots,double entry,double sl,double tp,
 }
 void ManageStagedProfit()
 {
+   // No partial closes: move SL only as price reaches staged targets.
    for(int i=PositionsTotal()-1;i>=0;i--)
    {
       ulong ticket=PositionGetTicket(i);
@@ -279,39 +278,41 @@ void ManageStagedProfit()
       long type=PositionGetInteger(POSITION_TYPE);
       double entry=PositionGetDouble(POSITION_PRICE_OPEN);
       double finalTP=PositionGetDouble(POSITION_TP);
-      double volume=PositionGetDouble(POSITION_VOLUME);
-      ulong identifier=(ulong)PositionGetInteger(POSITION_IDENTIFIER);
       if(entry<=0 || finalTP<=0) continue;
 
-      string suffix=IntegerToString((long)identifier);
+      string suffix=IntegerToString((long)PositionGetInteger(POSITION_IDENTIFIER));
       string stageKey="AZV_STAGE_"+suffix;
       int stage=(int)(GlobalVariableCheck(stageKey)?GlobalVariableGet(stageKey):0);
+
       double tp1=GlobalVariableGet("AZV_TP1_"+suffix);
       double tp2=GlobalVariableGet("AZV_TP2_"+suffix);
       double distance=MathAbs(finalTP-entry);
       if(tp1<=0) tp1=(type==POSITION_TYPE_BUY)?entry+distance/3.0:entry-distance/3.0;
       if(tp2<=0) tp2=(type==POSITION_TYPE_BUY)?entry+distance*2.0/3.0:entry-distance*2.0/3.0;
+
       double current=(type==POSITION_TYPE_BUY)?SymbolInfoDouble(TradeSymbol,SYMBOL_BID):SymbolInfoDouble(TradeSymbol,SYMBOL_ASK);
       bool hit1=(type==POSITION_TYPE_BUY)?current>=tp1:current<=tp1;
       bool hit2=(type==POSITION_TYPE_BUY)?current>=tp2:current<=tp2;
+
       if(hit2 && stage<2)
       {
-         double closeLots=NormalizeVolume(volume*TP2_ClosePercent/100.0);
-         double minLots=SymbolInfoDouble(TradeSymbol,SYMBOL_VOLUME_MIN);
-         if(closeLots>0 && volume-closeLots>=minLots) trade.PositionClosePartial(ticket,closeLots);
-         ChangeStop(ticket,tp1);
-         GlobalVariableSet(stageKey,2);
+         if(ChangeStop(ticket,tp1))
+         {
+            GlobalVariableSet(stageKey,2);
+            Print("AZZAM_VIP: TP2 reached; stop moved to TP1 for position ",ticket);
+         }
       }
       else if(hit1 && stage<1)
       {
-         double closeLots=NormalizeVolume(volume*TP1_ClosePercent/100.0);
-         double minLots=SymbolInfoDouble(TradeSymbol,SYMBOL_VOLUME_MIN);
-         if(closeLots>0 && volume-closeLots>=minLots) trade.PositionClosePartial(ticket,closeLots);
-         ChangeStop(ticket,entry);
-         GlobalVariableSet(stageKey,1);
+         if(ChangeStop(ticket,entry))
+         {
+            GlobalVariableSet(stageKey,1);
+            Print("AZZAM_VIP: TP1 reached; stop moved to breakeven for position ",ticket);
+         }
       }
    }
 }
+
 void ProcessCommand(const string json,const long commandId)
 {
    string action=UpperCase(JsonString(json,"action"));
