@@ -247,6 +247,14 @@ def register_webhook():
             result.get("pending_update_count", "unknown"),
             str(result.get("last_error_message", ""))[:250] or "none",
         )
+        me_response = requests.get(BOT_API + "/getMe", timeout=15)
+        me_data = me_response.json() if me_response.ok else {}
+        me = me_data.get("result", {}) if me_data.get("ok") else {}
+        app.logger.info(
+            "Telegram setup: authenticated bot username=%s id_present=%s",
+            me.get("username", "unknown"),
+            bool(me.get("id")),
+        )
     except (requests.RequestException, ValueError) as exc:
         app.logger.error("Telegram setup: registration/verification network error: %s", type(exc).__name__)
 
