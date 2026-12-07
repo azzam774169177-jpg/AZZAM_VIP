@@ -128,7 +128,7 @@ def parse_command(text):
         }
         for key, labels in label_sets.items():
             for label in labels:
-                match = re.search(rf"{re.escape(label)}\\s*[:：]?\\s*(-?\\d+(?:[.,]\\d+)?)", raw, re.IGNORECASE)
+                match = re.search(rf"{re.escape(label)}\s*[:：]?\s*(-?\d+(?:[.,]\d+)?)", raw, re.IGNORECASE)
                 if match:
                     values[key] = float(match.group(1).replace(",", "."))
                     break
