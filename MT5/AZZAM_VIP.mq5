@@ -3,7 +3,7 @@
 //| Real broker orders via CTrade. Compile and verify before live use.|
 //+------------------------------------------------------------------+
 #property strict
-#property version   "3.03"
+#property version   "3.04"
 #property description "AZZAM_VIP Telegram bridge - XAUUSD live execution"
 
 #include <Trade/Trade.mqh>
@@ -37,7 +37,7 @@ int OnInit()
    trade.SetDeviationInPoints(MaxDeviationPoints);
    trade.SetTypeFillingBySymbol(TradeSymbol);
    if(!EventSetTimer(MathMax(1,PollSeconds))) return INIT_FAILED;
-   Print("AZZAM_VIP v3.00 initialized. Live trading input=",EnableLiveTrading);
+   Print("AZZAM_VIP v3.04 initialized. Live trading input=",EnableLiveTrading);
    return INIT_SUCCEEDED;
 }
 void OnDeinit(const int reason) { EventKillTimer(); }
@@ -102,12 +102,39 @@ void ReportClosedDeal(const ulong deal)
    if(!HttpRequest("POST","/bridge/trade-closed",payload,response,code))
       Print("AZZAM_VIP: trade-close report failed. HTTP=",code," response=",response);
 }
+void SetStagedTargets(const ulong positionId,const double target1,const double target2)
+{
+   if(positionId==0 || target1<=0 || target2<=0) return;
+   string suffix=IntegerToString((long)positionId);
+   GlobalVariableSet("AZV_MANAGED_"+suffix,1.0);
+   GlobalVariableSet("AZV_TP1_"+suffix,target1);
+   GlobalVariableSet("AZV_TP2_"+suffix,target2);
+   GlobalVariableSet("AZV_STAGE_"+suffix,0.0);
+}
 void OnTradeTransaction(const MqlTradeTransaction &trans,
                         const MqlTradeRequest &request,
                         const MqlTradeResult &result)
 {
-   if(trans.type==TRADE_TRANSACTION_DEAL_ADD && trans.deal>0)
-      ReportClosedDeal(trans.deal);
+   if(trans.type!=TRADE_TRANSACTION_DEAL_ADD || trans.deal==0) return;
+   if(HistoryDealSelect(trans.deal))
+   {
+      long entryType=HistoryDealGetInteger(trans.deal,DEAL_ENTRY);
+      if(entryType==DEAL_ENTRY_IN)
+      {
+         ulong orderId=(ulong)HistoryDealGetInteger(trans.deal,DEAL_ORDER);
+         ulong positionId=(ulong)HistoryDealGetInteger(trans.deal,DEAL_POSITION_ID);
+         string orderSuffix=IntegerToString((long)orderId);
+         string key1="AZV_PENDING_TP1_"+orderSuffix;
+         string key2="AZV_PENDING_TP2_"+orderSuffix;
+         if(GlobalVariableCheck(key1) && GlobalVariableCheck(key2))
+         {
+            SetStagedTargets(positionId,GlobalVariableGet(key1),GlobalVariableGet(key2));
+            GlobalVariableDel(key1);
+            GlobalVariableDel(key2);
+         }
+      }
+   }
+   ReportClosedDeal(trans.deal);
 }
 
 void OnTimer()
@@ -350,13 +377,26 @@ bool OpenAtEntry(const string side,double lots,double entry,double sl,double tp,
    else if(side=="SELL" && entry>bid) ok=trade.SellLimit(lots,entry,TradeSymbol,sl,tp,ORDER_TIME_GTC,0,"AZZAM_VIP");
    else if(side=="SELL") ok=trade.SellStop(lots,entry,TradeSymbol,sl,tp,ORDER_TIME_GTC,0,"AZZAM_VIP");
 
-   if(ok && (tp1>0 || tp2>0))
+   if(ok && tp1>0 && tp2>0)
    {
-      ulong ref=(ulong)trade.ResultOrder();
-      if(ref>0)
+      if(trade.ResultDeal()>0)
       {
-         if(tp1>0) GlobalVariableSet("AZV_TP1_"+IntegerToString((long)ref),tp1);
-         if(tp2>0) GlobalVariableSet("AZV_TP2_"+IntegerToString((long)ref),tp2);
+         ulong positionTicket=OpenedPositionTicket();
+         if(positionTicket>0 && PositionSelectByTicket(positionTicket))
+         {
+            ulong positionId=(ulong)PositionGetInteger(POSITION_IDENTIFIER);
+            SetStagedTargets(positionId,tp1,tp2);
+         }
+      }
+      else
+      {
+         ulong orderTicket=(ulong)trade.ResultOrder();
+         if(orderTicket>0)
+         {
+            string suffix=IntegerToString((long)orderTicket);
+            GlobalVariableSet("AZV_PENDING_TP1_"+suffix,tp1);
+            GlobalVariableSet("AZV_PENDING_TP2_"+suffix,tp2);
+         }
       }
    }
    return ok;
@@ -374,6 +414,9 @@ void ManageStagedProfit()
       if(entry<=0 || finalTP<=0) continue;
 
       string suffix=IntegerToString((long)PositionGetInteger(POSITION_IDENTIFIER));
+      // Only explicitly tagged three-target signals may move their stop automatically.
+      // Single-target and direct-market trades are intentionally left untouched.
+      if(!GlobalVariableCheck("AZV_MANAGED_"+suffix)) continue;
       string stageKey="AZV_STAGE_"+suffix;
       int stage=(int)(GlobalVariableCheck(stageKey)?GlobalVariableGet(stageKey):0);
 
