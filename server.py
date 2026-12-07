@@ -4,6 +4,8 @@ import os
 import re
 import sqlite3
 import time
+import threading
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 
@@ -44,6 +46,23 @@ def init_db():
         )""")
         con.execute("""CREATE TABLE IF NOT EXISTS updates (
             update_id INTEGER PRIMARY KEY
+        )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS closed_trades (
+            deal_ticket TEXT PRIMARY KEY,
+            position_ticket TEXT NOT NULL,
+            side TEXT NOT NULL,
+            entry_price REAL NOT NULL,
+            close_price REAL NOT NULL,
+            volume REAL NOT NULL,
+            profit REAL NOT NULL,
+            points REAL NOT NULL,
+            reason TEXT NOT NULL,
+            closed_at INTEGER NOT NULL,
+            day_key TEXT NOT NULL
+        )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS daily_reports (
+            day_key TEXT PRIMARY KEY,
+            sent_at INTEGER NOT NULL
         )""")
         con.commit()
 
@@ -401,6 +420,114 @@ def bridge_result():
     return jsonify(ok=True)
 
 
+@app.post("/bridge/trade-closed")
+@bridge_auth
+def bridge_trade_closed():
+    data = request.get_json(silent=True) or {}
+    required = ("deal_ticket", "position_ticket", "side", "entry_price",
+                "close_price", "volume", "profit", "points", "reason", "closed_at")
+    if any(key not in data for key in required):
+        return jsonify(ok=False, error="missing_trade_fields"), 400
+    try:
+        deal_ticket = str(int(data["deal_ticket"]))
+        position_ticket = str(int(data["position_ticket"]))
+        side = str(data["side"]).upper()
+        if side not in ("BUY", "SELL"):
+            raise ValueError("invalid side")
+        entry_price = float(data["entry_price"])
+        close_price = float(data["close_price"])
+        volume = float(data["volume"])
+        profit = float(data["profit"])
+        points = float(data["points"])
+        closed_at = int(data["closed_at"])
+        reason = str(data["reason"])[:24]
+        if volume <= 0 or entry_price <= 0 or close_price <= 0:
+            raise ValueError("invalid trade values")
+    except (TypeError, ValueError, OverflowError):
+        return jsonify(ok=False, error="invalid_trade_fields"), 400
+
+    day_key = datetime.fromtimestamp(closed_at, timezone.utc).astimezone(
+        timezone(timedelta(hours=3))).date().isoformat()
+    with db() as con:
+        cur = con.execute(
+            """INSERT OR IGNORE INTO closed_trades
+            (deal_ticket,position_ticket,side,entry_price,close_price,volume,
+             profit,points,reason,closed_at,day_key)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            (deal_ticket, position_ticket, side, entry_price, close_price,
+             volume, profit, points, reason, closed_at, day_key))
+        inserted = cur.rowcount == 1
+        con.commit()
+
+    if inserted and ALLOWED_CHAT:
+        icon = "🟢" if profit >= 0 else "🔴"
+        outcome = "هدف" if reason == "TP" else ("استوب" if reason == "SL" else "إغلاق")
+        message = (
+            f"{icon} تم إغلاق الصفقة — {outcome}\n"
+            f"🆔 رقم الصفقة: {position_ticket}\n"
+            f"📈 النقاط: {points:+.1f}\n"
+            f"💰 النتيجة: {profit:+.2f}$"
+        )
+        send_telegram(ALLOWED_CHAT, message)
+    return jsonify(ok=True, inserted=inserted)
+
+
+def send_daily_report(day_key):
+    with db() as con:
+        existing = con.execute("SELECT 1 FROM daily_reports WHERE day_key=?", (day_key,)).fetchone()
+        if existing:
+            return
+        rows = con.execute(
+            """SELECT side,profit,points,position_ticket FROM closed_trades
+               WHERE day_key=? ORDER BY closed_at""", (day_key,)
+        ).fetchall()
+        if not ALLOWED_CHAT:
+            app.logger.error("Daily report skipped: TELEGRAM_ALLOWED_CHAT_ID is missing")
+            return
+        con.execute("INSERT OR IGNORE INTO daily_reports(day_key,sent_at) VALUES(?,?)",
+                    (day_key, int(time.time())))
+        con.commit()
+
+    total = len(rows)
+    buys = sum(1 for r in rows if r["side"] == "BUY")
+    sells = total - buys
+    wins = sum(1 for r in rows if r["profit"] > 0)
+    losses = sum(1 for r in rows if r["profit"] < 0)
+    net = sum(r["profit"] for r in rows)
+    points = sum(r["points"] for r in rows)
+    best = max(rows, key=lambda r: r["profit"]) if rows else None
+    worst = min(rows, key=lambda r: r["profit"]) if rows else None
+    message = (
+        f"📒 الجرد اليومي AZZAM_VIP\n📅 التاريخ: {day_key} (توقيت السعودية)\n"
+        f"📌 إجمالي عمليات الإغلاق: {total}\n🟢 الشراء: {buys} | 🔴 البيع: {sells}\n"
+        f"✅ الرابحة: {wins} | ❌ الخاسرة: {losses}\n"
+        f"📈 صافي النقاط: {points:+.1f}\n💰 صافي النتيجة: {net:+.2f}$"
+    )
+    if best:
+        message += (
+            f"\n🏆 أفضل نتيجة: {best['profit']:+.2f}$ — 🆔 {best['position_ticket']}"
+            f"\n📉 أضعف نتيجة: {worst['profit']:+.2f}$ — 🆔 {worst['position_ticket']}"
+        )
+    if not total:
+        message += "\nلا توجد صفقات مغلقة مسجلة اليوم."
+    if not send_telegram(ALLOWED_CHAT, message):
+        app.logger.error("Daily report send failed for %s", day_key)
+
+
+def daily_report_loop():
+    while True:
+        now = datetime.now(timezone(timedelta(hours=3)))
+        if now.hour == 23 and now.minute >= 59:
+            try:
+                send_daily_report(now.date().isoformat())
+            except Exception:
+                app.logger.exception("Daily report generation failed")
+            time.sleep(65)
+        else:
+            time.sleep(20)
+
+
+
 @app.get("/bridge/status")
 @bridge_auth
 def bridge_status():
@@ -411,3 +538,4 @@ def bridge_status():
 
 init_db()
 register_webhook()
+threading.Thread(target=daily_report_loop, name="azzam-daily-report", daemon=True).start()
