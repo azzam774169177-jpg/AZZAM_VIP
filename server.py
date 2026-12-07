@@ -1,7 +1,7 @@
+import hashlib
 import json
 import os
 import sqlite3
-import threading
 import time
 from functools import wraps
 from pathlib import Path
@@ -14,10 +14,13 @@ DB_PATH = os.getenv("DATABASE_PATH", "azzam_vip.sqlite3")
 BRIDGE_TOKEN = os.getenv("BRIDGE_TOKEN", "")
 TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 ALLOWED_CHAT = str(os.getenv("TELEGRAM_ALLOWED_CHAT_ID", "")).strip()
-POLL_SECONDS = max(1, int(os.getenv("POLL_SECONDS", "2")))
 BOT_API = f"https://api.telegram.org/bot{TG_TOKEN}" if TG_TOKEN else ""
-_poll_started = False
-_poll_lock = threading.Lock()
+WEBHOOK_URL = os.getenv("TELEGRAM_WEBHOOK_URL", "https://azzam-vip.onrender.com/telegram/webhook")
+
+
+def webhook_secret():
+    # Telegram accepts only URL-safe characters for this header secret.
+    return hashlib.sha256(BRIDGE_TOKEN.encode("utf-8")).hexdigest() if BRIDGE_TOKEN else ""
 
 
 def db():
@@ -55,13 +58,19 @@ def bridge_auth(fn):
 
 def send_telegram(chat_id, text):
     if not BOT_API:
-        return
+        return False
     try:
-        requests.post(BOT_API + "/sendMessage",
-                      json={"chat_id": chat_id, "text": text},
-                      timeout=10)
-    except requests.RequestException:
-        app.logger.exception("Telegram send failed")
+        response = requests.post(
+            BOT_API + "/sendMessage",
+            json={"chat_id": chat_id, "text": text},
+            timeout=10,
+        )
+        response.raise_for_status()
+        return True
+    except requests.RequestException as exc:
+        status = exc.response.status_code if exc.response is not None else "network"
+        app.logger.error("Telegram sendMessage failed (status=%s)", status)
+        return False
 
 
 def enqueue(chat_id, payload):
@@ -79,7 +88,6 @@ def parse_command(text):
     if not raw:
         return None, "أرسل أمراً واضحاً."
 
-    # Format: BUY XAUUSD ENTRY TP SL / SELL XAUUSD ENTRY TP SL
     parts = raw.replace("،", " ").split()
     side = parts[0].upper() if parts else ""
     if side in ("BUY", "SELL", "شراء", "بيع"):
@@ -146,15 +154,29 @@ def _is_number(value):
 
 
 def handle_update(update):
-    msg = update.get("message") or update.get("edited_message") or {}
+    msg = (update.get("message") or update.get("edited_message")
+           or update.get("channel_post") or update.get("edited_channel_post") or {})
     chat = msg.get("chat", {})
     chat_id = str(chat.get("id", ""))
-    text_in = msg.get("text", "")
+    text_in = msg.get("text", "").strip()
     if not chat_id or not text_in:
         return
-    if ALLOWED_CHAT and chat_id != ALLOWED_CHAT:
-        send_telegram(chat_id, "غير مصرح لك باستخدام AZZAM_VIP.")
+
+    command = text_in.split()[0].split("@")[0].lower()
+    if command in ("/start", "/help"):
+        send_telegram(
+            chat_id,
+            "🏆 AZZAM_VIP\n"
+            "تم تشغيل البوت واستقبال رسالتك بنجاح.\n\n"
+            "أوامر التداول مسموحة فقط للمحادثات المصرح بها.\n"
+            "أرسل الأوامر في المجموعة/القناة المرتبطة بعد إضافة البوت ومنحه الصلاحيات."
+        )
         return
+
+    if ALLOWED_CHAT and chat_id != ALLOWED_CHAT:
+        send_telegram(chat_id, "غير مصرح لك باستخدام أوامر AZZAM_VIP في هذه المحادثة.")
+        return
+
     payload, error = parse_command(text_in)
     if error:
         send_telegram(chat_id, error)
@@ -163,29 +185,49 @@ def handle_update(update):
     send_telegram(chat_id, f"تم استلام الأمر #{command_id}، بانتظار تأكيد منصة MT5.")
 
 
-def telegram_loop():
-    offset = None
-    while True:
-        try:
-            params = {"timeout": 25}
-            if offset is not None:
-                params["offset"] = offset
-            response = requests.get(BOT_API + "/getUpdates", params=params, timeout=35)
-            response.raise_for_status()
-            for item in response.json().get("result", []):
-                offset = item["update_id"] + 1
-                try:
-                    handle_update(item)
-                except Exception:
-                    app.logger.exception("Telegram update failed")
-        except Exception:
-            app.logger.exception("Telegram polling error")
-            time.sleep(5)
+@app.post("/telegram/webhook")
+def telegram_webhook():
+    expected = webhook_secret()
+    supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not expected or supplied != expected:
+        return jsonify(ok=False), 403
+    update = request.get_json(silent=True) or {}
+    try:
+        handle_update(update)
+        return jsonify(ok=True)
+    except Exception:
+        app.logger.exception("Telegram webhook update handling failed")
+        return jsonify(ok=False), 500
+
+
+def register_webhook():
+    secret = webhook_secret()
+    if not BOT_API or not secret:
+        app.logger.warning("Telegram webhook not configured: bot token or bridge token missing")
+        return
+    try:
+        response = requests.post(
+            BOT_API + "/setWebhook",
+            json={
+                "url": WEBHOOK_URL,
+                "secret_token": secret,
+                "allowed_updates": ["message", "edited_message", "channel_post", "edited_channel_post"],
+                "drop_pending_updates": False,
+            },
+            timeout=15,
+        )
+        data = response.json()
+        if response.ok and data.get("ok"):
+            app.logger.info("Telegram webhook registered")
+        else:
+            app.logger.error("Telegram setWebhook rejected (HTTP %s)", response.status_code)
+    except (requests.RequestException, ValueError):
+        app.logger.exception("Telegram webhook registration failed")
 
 
 @app.get("/")
 def index():
-    return jsonify(service="AZZAM_VIP", status="running", mode="bridge")
+    return jsonify(service="AZZAM_VIP", status="running", mode="telegram-webhook")
 
 
 @app.get("/health")
@@ -241,16 +283,5 @@ def bridge_status():
     return jsonify(ok=True, counts={r["status"]:r["n"] for r in rows})
 
 
-def start_telegram():
-    global _poll_started
-    if not BOT_API or not ALLOWED_CHAT:
-        app.logger.warning("Telegram polling disabled: bot token or allowed chat ID missing")
-        return
-    with _poll_lock:
-        if not _poll_started:
-            threading.Thread(target=telegram_loop, daemon=True, name="telegram-poll").start()
-            _poll_started = True
-
-
 init_db()
-start_telegram()
+register_webhook()
