@@ -10,6 +10,7 @@ import requests
 from flask import Flask, jsonify, request
 
 app = Flask(__name__)
+app.logger.setLevel("INFO")  # Ensure webhook setup diagnostics are visible in Render logs.
 DB_PATH = os.getenv("DATABASE_PATH", "azzam_vip.sqlite3")
 BRIDGE_TOKEN = os.getenv("BRIDGE_TOKEN", "")
 TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
