@@ -68,6 +68,10 @@ def init_db():
             week_key TEXT PRIMARY KEY,
             sent_at INTEGER NOT NULL
         )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS trade_sequences (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at INTEGER NOT NULL
+        )""")
         con.commit()
 
 
@@ -100,6 +104,12 @@ def send_telegram(chat_id, text):
 
 def enqueue(chat_id, payload):
     with db() as con:
+        if payload.get("action") in {"OPEN", "OPEN_MARKET", "PENDING_BUY", "PENDING_SELL"}:
+            sequence = con.execute(
+                "INSERT INTO trade_sequences(created_at) VALUES(?)", (int(time.time()),)
+            ).lastrowid
+            payload = dict(payload)
+            payload["trade_seq"] = int(sequence)
         cur = con.execute(
             "INSERT INTO commands(chat_id,payload,created_at) VALUES(?,?,?)",
             (str(chat_id), json.dumps(payload, ensure_ascii=False), int(time.time())))
@@ -442,6 +452,27 @@ def bridge_result():
     return jsonify(ok=True)
 
 
+@app.post("/bridge/trade-activated")
+@bridge_auth
+def bridge_trade_activated():
+    data = request.get_json(silent=True) or {}
+    try:
+        sequence = int(data["trade_seq"])
+        order_ticket = int(data.get("order_ticket", 0))
+        position_ticket = int(data["position_ticket"])
+        if sequence <= 0 or position_ticket <= 0:
+            raise ValueError("invalid activation identifiers")
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return jsonify(ok=False, error="invalid_activation_fields"), 400
+    message = (
+        "تم تفعيل الصفقة ✅\\n"
+        f"🆔: {sequence}\\n"
+        f"رقم مركز MT5: {position_ticket}"
+    )
+    sent = send_telegram(ALLOWED_CHAT, message) if ALLOWED_CHAT else False
+    return jsonify(ok=True, sent=sent, trade_seq=sequence, order_ticket=order_ticket)
+
+
 @app.post("/bridge/trade-closed")
 @bridge_auth
 def bridge_trade_closed():
@@ -555,6 +586,56 @@ def realized_points_message():
     )
 
 
+def send_weekly_report(now=None):
+    tz = timezone(timedelta(hours=3))
+    now = now or datetime.now(tz)
+    week_start = now.date() - timedelta(days=now.weekday())
+    week_end = week_start + timedelta(days=7)
+    start_ts = int(datetime.combine(week_start, datetime.min.time(), tzinfo=tz).timestamp())
+    end_ts = int(datetime.combine(week_end, datetime.min.time(), tzinfo=tz).timestamp())
+    week_key = week_start.isoformat()
+    with db() as con:
+        if con.execute("SELECT 1 FROM weekly_reports WHERE week_key=?", (week_key,)).fetchone():
+            return
+        rows = con.execute(
+            """SELECT side,profit,points,position_ticket FROM closed_trades
+               WHERE closed_at>=? AND closed_at<? ORDER BY closed_at""",
+            (start_ts, end_ts)
+        ).fetchall()
+        if not ALLOWED_CHAT:
+            app.logger.error("Weekly report skipped: TELEGRAM_ALLOWED_CHAT_ID is missing")
+            return
+        total = len(rows)
+        buys = sum(1 for row in rows if row["side"] == "BUY")
+        sells = total - buys
+        wins = sum(1 for row in rows if row["profit"] > 0)
+        losses = sum(1 for row in rows if row["profit"] < 0)
+        net = sum(row["profit"] for row in rows)
+        points = sum(row["points"] for row in rows)
+        best = max(rows, key=lambda row: row["profit"]) if rows else None
+        worst = min(rows, key=lambda row: row["profit"]) if rows else None
+        message = (
+            "📚 الجرد الأسبوعي AZZAM_VIP\\n"
+            f"📅 من {week_start.isoformat()} إلى {(week_end - timedelta(days=1)).isoformat()} (السعودية)\\n"
+            f"📌 الصفقات المغلقة: {total}\\n🟢 شراء: {buys} | 🔴 بيع: {sells}\\n"
+            f"✅ رابحة: {wins} | ❌ خاسرة: {losses}\\n"
+            f"📈 صافي النقاط: {points:+.1f}\\n💰 صافي النتيجة: {net:+.2f}$"
+        )
+        if best:
+            message += (
+                f"\\n🏆 أفضل صفقة: {best['profit']:+.2f}$ — {best['position_ticket']}"
+                f"\\n📉 أضعف صفقة: {worst['profit']:+.2f}$ — {worst['position_ticket']}"
+            )
+        if not total:
+            message += "\\nلا توجد صفقات مغلقة مسجلة هذا الأسبوع."
+        if not send_telegram(ALLOWED_CHAT, message):
+            app.logger.error("Weekly report send failed for %s", week_key)
+            return
+        con.execute("INSERT OR IGNORE INTO weekly_reports(week_key,sent_at) VALUES(?,?)",
+                    (week_key, int(time.time())))
+        con.commit()
+
+
 def daily_report_loop():
     while True:
         now = datetime.now(timezone(timedelta(hours=3)))
@@ -563,6 +644,12 @@ def daily_report_loop():
                 send_daily_report(now.date().isoformat())
             except Exception:
                 app.logger.exception("Daily report generation failed")
+            time.sleep(65)
+        elif now.weekday() == 0 and now.hour == 0 and now.minute >= 5:
+            try:
+                send_weekly_report(now)
+            except Exception:
+                app.logger.exception("Weekly report generation failed")
             time.sleep(65)
         else:
             time.sleep(20)
