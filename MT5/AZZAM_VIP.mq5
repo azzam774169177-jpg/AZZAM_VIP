@@ -3,7 +3,7 @@
 //| Real broker orders via CTrade. Compile and verify before live use.|
 //+------------------------------------------------------------------+
 #property strict
-#property version   "3.01"
+#property version   "3.02"
 #property description "AZZAM_VIP Telegram bridge - XAUUSD live execution"
 
 #include <Trade/Trade.mqh>
