@@ -142,7 +142,7 @@ def parse_command(text):
             "tp1": ("الهدف الأول", "هدف أول", "tp1"),
             "tp2": ("الهدف الثاني", "هدف ثاني", "tp2"),
             "tp3": ("الهدف الثالث", "هدف ثالث", "tp3"),
-            "tp": ("هدفك", "الهدف النهائي", "الهدف", "take profit", "tp"),
+            "tp": ("هدفك", "الهدف النهائي", "الهدف", "take profit"),
             "sl": ("استوبك", "الاستوب", "وقف الخسارة", "ستوب", "stop loss", "sl"),
         }
         for key, labels in label_sets.items():
@@ -151,21 +151,30 @@ def parse_command(text):
                 if match:
                     values[key] = float(match.group(1).replace(",", "."))
                     break
-        if "tp3" in values:
+        multi_keys = ("tp1", "tp2", "tp3")
+        has_multi = any(key in values for key in multi_keys)
+        if has_multi and not all(key in values for key in multi_keys):
+            return None, "الصفقة متعددة الأهداف تحتاج الهدف الأول والثاني والثالث جميعاً."
+        if has_multi:
             values["tp"] = values["tp3"]
         if not all(k in values for k in ("entry", "tp", "sl")):
-            return None, "الإشارة ناقصة. أرسل الدخول والهدف النهائي والاستوب."
+            return None, "الإشارة ناقصة. أرسل الدخول والهدف والاستوب."
         if min(values["entry"], values["tp"], values["sl"]) <= 0:
             return None, "الأسعار يجب أن تكون أكبر من صفر."
-        if direction == "BUY" and not (values["sl"] < values["entry"] < values["tp"]):
-            return None, "إشارة الشراء غير صحيحة: الاستوب < الدخول < الهدف."
-        if direction == "SELL" and not (values["tp"] < values["entry"] < values["sl"]):
-            return None, "إشارة البيع غير صحيحة: الهدف < الدخول < الاستوب."
+        if direction == "BUY":
+            if not (values["sl"] < values["entry"] < values["tp"]):
+                return None, "إشارة الشراء غير صحيحة: الاستوب < الدخول < الهدف."
+            if has_multi and not (values["entry"] < values["tp1"] < values["tp2"] < values["tp3"]):
+                return None, "ترتيب أهداف الشراء يجب أن يكون: الدخول < الهدف الأول < الثاني < الثالث."
+        else:
+            if not (values["tp"] < values["entry"] < values["sl"]):
+                return None, "إشارة البيع غير صحيحة: الهدف < الدخول < الاستوب."
+            if has_multi and not (values["tp3"] < values["tp2"] < values["tp1"] < values["entry"]):
+                return None, "ترتيب أهداف البيع يجب أن يكون: الثالث < الثاني < الأول < الدخول."
         payload = {"action": "OPEN", "side": direction, "symbol": "XAUUSD",
                    "entry": values["entry"], "tp": values["tp"], "sl": values["sl"]}
-        for key in ("tp1", "tp2", "tp3"):
-            if key in values:
-                payload[key] = values[key]
+        if has_multi:
+            payload.update({"tp1": values["tp1"], "tp2": values["tp2"], "tp3": values["tp3"]})
         return payload, None
 
     # Closing and account controls.
