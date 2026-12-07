@@ -3,7 +3,7 @@
 //| Real broker orders via CTrade. Compile and verify before live use.|
 //+------------------------------------------------------------------+
 #property strict
-#property version   "3.00"
+#property version   "3.01"
 #property description "AZZAM_VIP Telegram bridge - XAUUSD live execution"
 
 #include <Trade/Trade.mqh>
@@ -212,7 +212,7 @@ bool ChangeTarget(const ulong ticket,double newTP)
    if((type==POSITION_TYPE_BUY && newTP<=ask) || (type==POSITION_TYPE_SELL && newTP>=bid)) return false;
    return trade.PositionModify(ticket,oldSL,newTP);
 }
-bool OpenMarket(const string side,double lots,double tpPoints=10,double slPoints=10,double customSL=0,double customTP=0)
+bool OpenMarket(const string side,double lots,double tpPoints=10,double slPoints=10,double customSL=0,double customTP=0,double tpDistance=0,double slDistance=0)
 {
    lots=NormalizeVolume(lots);
    if(lots<=0) return false;
@@ -223,15 +223,15 @@ bool OpenMarket(const string side,double lots,double tpPoints=10,double slPoints
    double tp=0,sl=0;
    if(side=="BUY")
    {
-      sl=(customSL>0)?NormalizePrice(customSL):NormalizePrice(ask-slPoints*point);
-      tp=(customTP>0)?NormalizePrice(customTP):NormalizePrice(ask+tpPoints*point);
+      sl=(customSL>0)?NormalizePrice(customSL):NormalizePrice(ask-(slDistance>0?slDistance:slPoints*point));
+      tp=(customTP>0)?NormalizePrice(customTP):NormalizePrice(ask+(tpDistance>0?tpDistance:tpPoints*point));
       if(sl>=ask || tp<=ask) return false;
       return trade.Buy(lots,TradeSymbol,0,sl,tp,"AZZAM_VIP");
    }
    if(side=="SELL")
    {
-      sl=(customSL>0)?NormalizePrice(customSL):NormalizePrice(bid+slPoints*point);
-      tp=(customTP>0)?NormalizePrice(customTP):NormalizePrice(bid-tpPoints*point);
+      sl=(customSL>0)?NormalizePrice(customSL):NormalizePrice(bid+(slDistance>0?slDistance:slPoints*point));
+      tp=(customTP>0)?NormalizePrice(customTP):NormalizePrice(bid-(tpDistance>0?tpDistance:tpPoints*point));
       if(sl<=bid || tp>=bid) return false;
       return trade.Sell(lots,TradeSymbol,0,sl,tp,"AZZAM_VIP");
    }
@@ -336,7 +336,7 @@ void ProcessCommand(const string json,const long commandId)
    {
       if(g_paused) { SendResult(commandId,"⏸ الناسخ متوقف؛ لم يتم فتح صفقة جديدة."); return; }
       if(!EnableLiveTrading) { SendResult(commandId,"❌ التداول الحقيقي غير مفعّل؛ لم يتم فتح صفقة."); return; }
-      ok=OpenMarket(side,lots,JsonNumber(json,"tp_points",10),JsonNumber(json,"sl_points",10),sl,tp);
+      ok=OpenMarket(side,lots,JsonNumber(json,"tp_points",10),JsonNumber(json,"sl_points",10),sl,tp,JsonNumber(json,"tp_distance",0),JsonNumber(json,"sl_distance",0));
       message=ok?"✅ تم تفعيل الصفقة بنجاح. رقم العملية: "+IntegerToString((long)trade.ResultOrder()):
                  "❌ فشل فتح الصفقة: "+LastTradeError();
    }
