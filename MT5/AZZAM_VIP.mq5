@@ -4,8 +4,8 @@
 //| Trading commands remain disabled until the receiver is verified. |
 //+------------------------------------------------------------------+
 #property strict
-#property version   "1.00"
-#property description "AZZAM_VIP MT5 bridge receiver"
+#property version   "1.01"
+#property description "AZZAM_VIP MT5 receiver with staged stop-loss protection"
 
 input string BridgeBaseURL = "https://azzam-vip.onrender.com";
 input string BridgeToken = ""; // Paste the SAME BRIDGE_TOKEN from Render here. Never send it to anyone.
@@ -14,9 +14,14 @@ input string AllowedServer = "Weltrade-Real";
 input string TradeSymbol = "XAUUSD";
 input int    PollSeconds = 1;
 input int    RequestTimeoutMs = 7000;
+input bool   EnableStopProtection = false; // Enable only after demo verification
+input double TP1_Fraction = 0.3333333333;   // TP1 = one third of entry-to-TP3 distance
+input double TP2_Fraction = 0.6666666667;   // TP2 = two thirds of entry-to-TP3 distance
 
 bool g_paused = false;
 bool g_busy = false;
+#include <Trade/Trade.mqh>
+CTrade g_trade;
 
 //+------------------------------------------------------------------+
 int OnInit()
@@ -55,6 +60,7 @@ void OnTimer()
 {
    if(g_busy) return;
    g_busy = true;
+   if(EnableStopProtection) ManageStagedStops();
    PollBridge();
    g_busy = false;
 }
@@ -163,7 +169,7 @@ string AccountReport()
           "Equity: " + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY),2) + "\n"
           "Open positions: " + IntegerToString(OpenPositionsCount()) + "\n"
           "Receiver: ONLINE\n"
-          "Trading execution: DISABLED pending connection test";
+          "Stop protection: " + (EnableStopProtection ? "ENABLED" : "DISABLED (demo verification required)");
 }
 
 //+------------------------------------------------------------------+
@@ -183,6 +189,71 @@ void SendResult(long commandId, string message)
       Print("AZZAM_VIP: result post failed. HTTP=", code, " body=", response);
 }
 
+//+------------------------------------------------------------------+
+//| Move SL only: TP1 -> breakeven, TP2 -> TP1. Existing TP is TP3.  |
+//| No partial closes are performed by this manager.                 |
+//+------------------------------------------------------------------+
+void ManageStagedStops()
+{
+   if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) ||
+      !MQLInfoInteger(MQL_TRADE_ALLOWED)) return;
+
+   for(int i=PositionsTotal()-1; i>=0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || !PositionSelectByTicket(ticket)) continue;
+      if(PositionGetString(POSITION_SYMBOL) != TradeSymbol) continue;
+
+      ENUM_POSITION_TYPE type = (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
+      double entry = PositionGetDouble(POSITION_PRICE_OPEN);
+      double currentSL = PositionGetDouble(POSITION_SL);
+      double tp3 = PositionGetDouble(POSITION_TP);
+      if(entry <= 0 || tp3 <= 0) continue;
+
+      double distance = MathAbs(tp3 - entry);
+      if(distance < _Point * 2) continue;
+
+      double tp1 = (type == POSITION_TYPE_BUY)
+                   ? entry + distance * TP1_Fraction
+                   : entry - distance * TP1_Fraction;
+      double tp2 = (type == POSITION_TYPE_BUY)
+                   ? entry + distance * TP2_Fraction
+                   : entry - distance * TP2_Fraction;
+
+      double bid = SymbolInfoDouble(TradeSymbol, SYMBOL_BID);
+      double ask = SymbolInfoDouble(TradeSymbol, SYMBOL_ASK);
+      double triggerPrice = (type == POSITION_TYPE_BUY) ? bid : ask;
+      bool reachedTP1 = (type == POSITION_TYPE_BUY) ? (triggerPrice >= tp1) : (triggerPrice <= tp1);
+      bool reachedTP2 = (type == POSITION_TYPE_BUY) ? (triggerPrice >= tp2) : (triggerPrice <= tp2);
+      if(!reachedTP1) continue;
+
+      // At TP1 move to entry. At TP2 move to the TP1 price. Never loosen an SL.
+      double desiredSL = reachedTP2 ? tp1 : entry;
+      desiredSL = NormalizeDouble(desiredSL, (int)SymbolInfoInteger(TradeSymbol, SYMBOL_DIGITS));
+
+      bool improves = false;
+      if(type == POSITION_TYPE_BUY)
+         improves = (currentSL == 0.0 || desiredSL > currentSL + _Point);
+      else if(type == POSITION_TYPE_SELL)
+         improves = (currentSL == 0.0 || desiredSL < currentSL - _Point);
+
+      if(!improves) continue;
+
+      if(!g_trade.PositionModify(ticket, desiredSL, tp3))
+      {
+         Print("AZZAM_VIP: SL move failed for ticket ", ticket,
+               ". Retcode=", g_trade.ResultRetcode(),
+               " ", g_trade.ResultRetcodeDescription());
+      }
+      else
+      {
+         Print("AZZAM_VIP: SL moved for ticket ", ticket,
+               " to ", DoubleToString(desiredSL, (int)SymbolInfoInteger(TradeSymbol, SYMBOL_DIGITS)));
+      }
+   }
+}
+
+//+------------------------------------------------------------------+
 //+------------------------------------------------------------------+
 void PollBridge()
 {
