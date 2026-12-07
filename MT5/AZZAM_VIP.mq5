@@ -280,7 +280,7 @@ void SendResult(const long commandId,const string message)
 void ReportPendingActivation(const long tradeSequence,const ulong orderTicket,const ulong positionTicket)
 {
    if(tradeSequence<=0 || positionTicket==0) return;
-   string payload=StringFormat("{\\"trade_seq\\":%I64d,\\"order_ticket\\":%I64u,\\"position_ticket\\":%I64u}",
+   string payload=StringFormat("{\"trade_seq\":%I64d,\"order_ticket\":%I64u,\"position_ticket\":%I64u}",
                                tradeSequence,orderTicket,positionTicket);
    string response; int code=0;
    if(!HttpRequest("POST","/bridge/trade-activated",payload,response,code))
