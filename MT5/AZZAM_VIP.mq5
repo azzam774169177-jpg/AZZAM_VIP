@@ -214,7 +214,7 @@ bool ChangeTarget(const ulong ticket,double newTP)
    if((type==POSITION_TYPE_BUY && newTP<=ask) || (type==POSITION_TYPE_SELL && newTP>=bid)) return false;
    return trade.PositionModify(ticket,oldSL,newTP);
 }
-bool OpenMarket(const string side,double lots,double tpPoints=10,double slPoints=10)
+bool OpenMarket(const string side,double lots,double tpPoints=10,double slPoints=10,double customSL=0,double customTP=0)
 {
    lots=NormalizeVolume(lots);
    if(lots<=0) return false;
@@ -225,14 +225,16 @@ bool OpenMarket(const string side,double lots,double tpPoints=10,double slPoints
    double tp=0,sl=0;
    if(side=="BUY")
    {
-      sl=NormalizePrice(ask-slPoints*point);
-      tp=NormalizePrice(ask+tpPoints*point);
+      sl=(customSL>0)?NormalizePrice(customSL):NormalizePrice(ask-slPoints*point);
+      tp=(customTP>0)?NormalizePrice(customTP):NormalizePrice(ask+tpPoints*point);
+      if(sl>=ask || tp<=ask) return false;
       return trade.Buy(lots,TradeSymbol,0,sl,tp,"AZZAM_VIP");
    }
    if(side=="SELL")
    {
-      sl=NormalizePrice(bid+slPoints*point);
-      tp=NormalizePrice(bid-tpPoints*point);
+      sl=(customSL>0)?NormalizePrice(customSL):NormalizePrice(bid+slPoints*point);
+      tp=(customTP>0)?NormalizePrice(customTP):NormalizePrice(bid-tpPoints*point);
+      if(sl<=bid || tp>=bid) return false;
       return trade.Sell(lots,TradeSymbol,0,sl,tp,"AZZAM_VIP");
    }
    return false;
@@ -334,7 +336,7 @@ void ProcessCommand(const string json,const long commandId)
    string message="";
    if(action=="OPEN_MARKET")
    {
-      ok=OpenMarket(side,lots,JsonNumber(json,"tp_points",10),JsonNumber(json,"sl_points",10));
+      ok=OpenMarket(side,lots,JsonNumber(json,"tp_points",10),JsonNumber(json,"sl_points",10),sl,tp);
       message=ok?"✅ تم تفعيل الصفقة بنجاح. رقم العملية: "+IntegerToString((long)trade.ResultOrder()):
                  "❌ فشل فتح الصفقة: "+LastTradeError();
    }
