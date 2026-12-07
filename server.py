@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import time
 from functools import wraps
@@ -328,7 +329,10 @@ def bridge_next():
             return jsonify(ok=True, command=None)
         con.execute("UPDATE commands SET status='sent' WHERE id=?", (row["id"],))
         con.commit()
-        return jsonify(ok=True, command={"id":row["id"], "payload":json.loads(row["payload"])})
+        payload = json.loads(row["payload"])
+        # Flatten payload so the MT5 receiver can read action/fields at command root.
+        command = {"id": row["id"], **payload}
+        return jsonify(ok=True, command=command)
 
 
 @app.post("/bridge/result")
