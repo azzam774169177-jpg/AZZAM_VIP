@@ -135,6 +135,30 @@ bool IsOurOrder(const ulong ticket)
 }
 string LastTradeError()
 { return trade.ResultRetcodeDescription()+" ["+IntegerToString((int)trade.ResultRetcode())+"]"; }
+ulong OpenedPositionTicket()
+{
+   ulong deal=trade.ResultDeal();
+   if(deal==0 || !HistoryDealSelect(deal)) return 0;
+   ulong positionId=(ulong)HistoryDealGetInteger(deal,DEAL_POSITION_ID);
+   if(positionId==0) return 0;
+   for(int i=PositionsTotal()-1;i>=0;i--)
+   {
+      ulong ticket=PositionGetTicket(i);
+      if(ticket==0 || !PositionSelectByTicket(ticket)) continue;
+      if((ulong)PositionGetInteger(POSITION_IDENTIFIER)==positionId &&
+         PositionGetString(POSITION_SYMBOL)==TradeSymbol &&
+         PositionGetInteger(POSITION_MAGIC)==MagicNumber)
+         return ticket;
+   }
+   return 0;
+}
+string OpenSuccessMessage()
+{
+   ulong positionTicket=OpenedPositionTicket();
+   if(positionTicket==0)
+      return "✅ تم تنفيذ الصفقة، لكن تعذر قراءة رقم المركز المفتوح. راجع تبويب Trade في MT5.";
+   return "تم تفعيل الصفقة بنجاح ✅\\nرقم الصفقة 🆔: "+IntegerToString((long)positionTicket);
+}
 string EscapeJson(string value)
 {
    StringReplace(value,"\\","/");
@@ -337,7 +361,7 @@ void ProcessCommand(const string json,const long commandId)
       if(g_paused) { SendResult(commandId,"⏸ الناسخ متوقف؛ لم يتم فتح صفقة جديدة."); return; }
       if(!EnableLiveTrading) { SendResult(commandId,"❌ التداول الحقيقي غير مفعّل؛ لم يتم فتح صفقة."); return; }
       ok=OpenMarket(side,lots,JsonNumber(json,"tp_points",10),JsonNumber(json,"sl_points",10),sl,tp,JsonNumber(json,"tp_distance",0),JsonNumber(json,"sl_distance",0));
-      message=ok?"✅ تم تفعيل الصفقة بنجاح. رقم العملية: "+IntegerToString((long)trade.ResultOrder()):
+      message=ok?OpenSuccessMessage():
                  "❌ فشل فتح الصفقة: "+LastTradeError();
    }
    else if(action=="OPEN" || action=="PENDING_BUY" || action=="PENDING_SELL")
@@ -347,7 +371,7 @@ void ProcessCommand(const string json,const long commandId)
       if(action=="PENDING_BUY") side="BUY";
       if(action=="PENDING_SELL") side="SELL";
       ok=OpenAtEntry(side,lots,entry,sl,tp,tp1,tp2);
-      message=ok?"✅ تم إرسال الصفقة/الأمر بنجاح. رقم العملية: "+IntegerToString((long)trade.ResultOrder()):
+      message=ok?(trade.ResultDeal()>0?OpenSuccessMessage():"تم قبول الأمر المعلق بنجاح ✅\\nرقم الأمر 🆔: "+IntegerToString((long)trade.ResultOrder())):
                  "❌ فشل إرسال الصفقة: "+LastTradeError();
    }
    else if(action=="CLOSE_ALL" || action=="CLOSE_SIDE")
