@@ -1,214 +1,421 @@
 //+------------------------------------------------------------------+
-//| AZZAM_VIP - MT5 live execution receiver                          |
-//| Compile in MetaEditor; verify on demo before enabling live risk.  |
+//| AZZAM_VIP - MT5 XAUUSD execution and management EA                |
+//| Real broker orders via CTrade. Compile and verify before live use.|
 //+------------------------------------------------------------------+
 #property strict
-#property version "2.00"
-#property description "AZZAM_VIP live XAUUSD execution and trade management"
+#property version   "3.00"
+#property description "AZZAM_VIP Telegram bridge - XAUUSD live execution"
 
 #include <Trade/Trade.mqh>
 CTrade trade;
 
-input string BridgeBaseURL="https://azzam-vip.onrender.com";
-input string BridgeToken="";
-input long AllowedLogin=28913565;
-input string AllowedServer="Weltrade-Real";
-input string TradeSymbol="XAUUSD";
-input double FixedLot=0.01;
-input long MagicNumber=7112026;
-input int PollSeconds=1;
-input int RequestTimeoutMs=7000;
-input int MaxDeviationPoints=30;
-input bool EnableLiveTrading=false; // Set true only after successful compile + demo verification.
-input bool EnableStagedProfit=false; // staged partial close requires explicit testing
-input double TP1_Fraction=0.3333333333;
-input double TP2_Fraction=0.6666666667;
+input string BridgeBaseURL       = "https://azzam-vip.onrender.com";
+input string BridgeToken         = "";
+input long   AllowedLogin        = 28913565;
+input string AllowedServer       = "Weltrade-Real";
+input string TradeSymbol         = "XAUUSD";
+input double FixedLot            = 0.01;
+input long   MagicNumber         = 7112026;
+input int    PollSeconds         = 1;
+input int    RequestTimeoutMs    = 7000;
+input int    MaxDeviationPoints  = 30;
+input bool   EnableLiveTrading   = false; // Enable only after successful compile and demo verification.
+input bool   EnableStagedProfit  = true;
+input double TP1_ClosePercent    = 33.0;
+input double TP2_ClosePercent    = 50.0;
 
-bool paused=false, busy=false;
+bool g_paused=false;
+bool g_busy=false;
 
 int OnInit()
 {
- if(StringLen(BridgeToken)<16){Print("AZZAM_VIP: BridgeToken missing");return INIT_PARAMETERS_INCORRECT;}
- if(AccountInfoInteger(ACCOUNT_LOGIN)!=AllowedLogin || AccountInfoString(ACCOUNT_SERVER)!=AllowedServer){Print("AZZAM_VIP: account/server mismatch");return INIT_FAILED;}
- if(_Symbol!=TradeSymbol || _Period!=PERIOD_M1){Print("AZZAM_VIP: attach to XAUUSD M1");return INIT_FAILED;}
- trade.SetExpertMagicNumber(MagicNumber);
- trade.SetDeviationInPoints(MaxDeviationPoints);
- trade.SetTypeFillingBySymbol(TradeSymbol);
- if(!EventSetTimer(MathMax(1,PollSeconds))) return INIT_FAILED;
- Print("AZZAM_VIP v2.00 initialized. LIVE=",EnableLiveTrading);
- return INIT_SUCCEEDED;
-}
-void OnDeinit(const int reason){EventKillTimer();}
-void OnTimer(){if(busy)return;busy=true;if(EnableLiveTrading && EnableStagedProfit) ManageStages(); Poll();busy=false;}
+   if(StringLen(BridgeToken)<16) { Print("AZZAM_VIP: BridgeToken is missing."); return INIT_PARAMETERS_INCORRECT; }
+   if(AccountInfoInteger(ACCOUNT_LOGIN)!=AllowedLogin || AccountInfoString(ACCOUNT_SERVER)!=AllowedServer)
+   { Print("AZZAM_VIP: account/server mismatch."); return INIT_FAILED; }
+   if(_Symbol!=TradeSymbol || _Period!=PERIOD_M1)
+   { Print("AZZAM_VIP: attach EA to XAUUSD M1."); return INIT_FAILED; }
 
-string Headers(){return "Authorization: Bearer "+BridgeToken+"\r\n";}
-bool Http(string method,string path,string payload,string &out,int &code)
-{
- char data[],res[];string rh,headers=Headers();
- if(method=="POST"){headers+="Content-Type: application/json\r\n";int n=StringToCharArray(payload,data,0,WHOLE_ARRAY,CP_UTF8);if(n>0)ArrayResize(data,n-1);}else ArrayResize(data,0);
- ResetLastError();code=WebRequest(method,BridgeBaseURL+path,headers,RequestTimeoutMs,data,res,rh);
- if(code==-1){Print("AZZAM_VIP WebRequest error ",GetLastError());return false;}
- out=CharArrayToString(res,0,-1,CP_UTF8);return code>=200 && code<300;
+   trade.SetExpertMagicNumber(MagicNumber);
+   trade.SetDeviationInPoints(MaxDeviationPoints);
+   trade.SetTypeFillingBySymbol(TradeSymbol);
+   if(!EventSetTimer(MathMax(1,PollSeconds))) return INIT_FAILED;
+   Print("AZZAM_VIP v3.00 initialized. Live trading input=",EnableLiveTrading);
+   return INIT_SUCCEEDED;
 }
-string JStr(string j,string k)
+void OnDeinit(const int reason) { EventKillTimer(); }
+void OnTimer()
 {
- string m="\""+k+"\":";int p=StringFind(j,m);if(p<0)return "";p+=StringLen(m);
- while(p<StringLen(j)&&StringGetCharacter(j,p)<=32)p++;
- if(p>=StringLen(j)||StringGetCharacter(j,p)!='"')return "";
- int e=StringFind(j,"\"",p+1);if(e<0)return "";return StringSubstr(j,p+1,e-p-1);
+   if(g_busy) return;
+   g_busy=true;
+   if(EnableLiveTrading && EnableStagedProfit) ManageStagedProfit();
+   PollBridge();
+   g_busy=false;
 }
-double JNum(string j,string k,double def=0)
+
+string AuthHeaders() { return "Authorization: Bearer "+BridgeToken+"\r\n"; }
+bool HttpRequest(const string method,const string path,const string payload,string &response,int &httpCode)
 {
- string m="\""+k+"\":";int p=StringFind(j,m);if(p<0)return def;p+=StringLen(m);
- while(p<StringLen(j)&&(StringGetCharacter(j,p)<=32))p++;
- int e=p;while(e<StringLen(j)){ushort c=StringGetCharacter(j,e);if(!((c>='0'&&c<='9')||c=='-'||c=='+'||c=='.'))break;e++;}
- if(e==p)return def;return StringToDouble(StringSubstr(j,p,e-p));
+   char data[],result[];
+   string responseHeaders,headers=AuthHeaders();
+   if(method=="POST")
+   {
+      headers+="Content-Type: application/json\r\n";
+      int n=StringToCharArray(payload,data,0,WHOLE_ARRAY,CP_UTF8);
+      if(n>0) ArrayResize(data,n-1);
+   }
+   else ArrayResize(data,0);
+   ResetLastError();
+   httpCode=WebRequest(method,BridgeBaseURL+path,headers,RequestTimeoutMs,data,result,responseHeaders);
+   if(httpCode==-1)
+   {
+      Print("AZZAM_VIP WebRequest failed. MT5 error=",GetLastError());
+      return false;
+   }
+   response=CharArrayToString(result,0,-1,CP_UTF8);
+   return (httpCode>=200 && httpCode<300);
 }
-long JLong(string j,string k,long def=0){return (long)JNum(j,k,(double)def);}
-bool Has(string j,string s){return StringFind(j,s)>=0;}
-string Upper(string s){StringToUpper(s);return s;}
-int Digits(){return (int)SymbolInfoInteger(TradeSymbol,SYMBOL_DIGITS);}
-double Norm(double p){return NormalizeDouble(p,Digits());}
-double LotNorm(double v)
+string JsonString(const string json,const string key)
 {
- double step=SymbolInfoDouble(TradeSymbol,SYMBOL_VOLUME_STEP),mn=SymbolInfoDouble(TradeSymbol,SYMBOL_VOLUME_MIN),mx=SymbolInfoDouble(TradeSymbol,SYMBOL_VOLUME_MAX);
- if(step<=0)return 0;v=MathFloor(v/step+1e-8)*step;v=MathMax(mn,MathMin(mx,v));
- int d=2;if(step<0.01)d=3;if(step<0.001)d=4;return NormalizeDouble(v,d);
+   string marker="\""+key+"\":";
+   int p=StringFind(json,marker);
+   if(p<0) return "";
+   p+=StringLen(marker);
+   while(p<StringLen(json) && StringGetCharacter(json,p)<=32) p++;
+   if(p>=StringLen(json) || StringGetCharacter(json,p)!='"') return "";
+   int e=StringFind(json,"\"",p+1);
+   if(e<0) return "";
+   return StringSubstr(json,p+1,e-p-1);
 }
-bool OwnPosition(ulong t){if(!PositionSelectByTicket(t))return false;return PositionGetString(POSITION_SYMBOL)==TradeSymbol && PositionGetInteger(POSITION_MAGIC)==MagicNumber;}
-bool OwnOrder(ulong t){if(!OrderSelect(t))return false;return OrderGetString(ORDER_SYMBOL)==TradeSymbol && OrderGetInteger(ORDER_MAGIC)==MagicNumber;}
-string TradeError(){return trade.ResultRetcodeDescription()+" ("+IntegerToString((int)trade.ResultRetcode())+")";}
-void Reply(long id,string msg)
+double JsonNumber(const string json,const string key,const double fallback=0.0)
 {
- StringReplace(msg,"\\","/");StringReplace(msg,"\"","'");StringReplace(msg,"\r","");StringReplace(msg,"\n","\\n");
- string b="{\"id\":"+IntegerToString(id)+",\"result\":{\"message\":\""+msg+"\"}}",o;int c;Http("POST","/bridge/result",b,o,c);
+   string marker="\""+key+"\":";
+   int p=StringFind(json,marker);
+   if(p<0) return fallback;
+   p+=StringLen(marker);
+   while(p<StringLen(json) && StringGetCharacter(json,p)<=32) p++;
+   int e=p;
+   while(e<StringLen(json))
+   {
+      ushort c=StringGetCharacter(json,e);
+      if(!((c>='0'&&c<='9')||c=='-'||c=='+'||c=='.')) break;
+      e++;
+   }
+   if(e==p) return fallback;
+   return StringToDouble(StringSubstr(json,p,e-p));
 }
-int CountPos(int side=-1)
+long JsonLong(const string json,const string key,const long fallback=0)
+{ return (long)JsonNumber(json,key,(double)fallback); }
+bool Contains(const string value,const string part) { return StringFind(value,part)>=0; }
+string UpperCase(string value) { StringToUpper(value); return value; }
+int SymbolDigits() { return (int)SymbolInfoInteger(TradeSymbol,SYMBOL_DIGITS); }
+double NormalizePrice(const double value) { return NormalizeDouble(value,SymbolDigits()); }
+double NormalizeVolume(double volume)
 {
- int n=0;for(int i=PositionsTotal()-1;i>=0;i--){ulong t=PositionGetTicket(i);if(!OwnPosition(t))continue;long ty=PositionGetInteger(POSITION_TYPE);if(side<0||(side==0&&ty==POSITION_TYPE_BUY)||(side==1&&ty==POSITION_TYPE_SELL))n++;}return n;
+   double step=SymbolInfoDouble(TradeSymbol,SYMBOL_VOLUME_STEP);
+   double minv=SymbolInfoDouble(TradeSymbol,SYMBOL_VOLUME_MIN);
+   double maxv=SymbolInfoDouble(TradeSymbol,SYMBOL_VOLUME_MAX);
+   if(step<=0 || minv<=0) return 0;
+   volume=MathFloor(volume/step+1e-8)*step;
+   if(volume<minv) return 0;
+   if(volume>maxv) volume=maxv;
+   int digits=2;
+   if(step<0.01) digits=3;
+   if(step<0.001) digits=4;
+   return NormalizeDouble(volume,digits);
 }
-string StatusText()
+bool IsOurPosition(const ulong ticket)
 {
- int b=CountPos(0),s=CountPos(1);double pl=0;
- for(int i=PositionsTotal()-1;i>=0;i--){ulong t=PositionGetTicket(i);if(OwnPosition(t))pl+=PositionGetDouble(POSITION_PROFIT)+PositionGetDouble(POSITION_SWAP);}
- return "📊 حالة الصفقات المفتوحة\n🟢 شراء: "+IntegerToString(b)+"\n🔴 بيع: "+IntegerToString(s)+"\n📌 الإجمالي: "+IntegerToString(b+s)+"\n💰 العائم: "+DoubleToString(pl,2);
+   if(!PositionSelectByTicket(ticket)) return false;
+   return PositionGetString(POSITION_SYMBOL)==TradeSymbol &&
+          PositionGetInteger(POSITION_MAGIC)==MagicNumber;
 }
-string AccountText()
+bool IsOurOrder(const ulong ticket)
 {
- return "💳 الرصيد: "+DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2)+"\n💰 Equity: "+DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY),2)+"\n📈 الهامش المتاح: "+DoubleToString(AccountInfoDouble(ACCOUNT_MARGIN_FREE),2);
+   if(!OrderSelect(ticket)) return false;
+   return OrderGetString(ORDER_SYMBOL)==TradeSymbol &&
+          OrderGetInteger(ORDER_MAGIC)==MagicNumber;
 }
-bool ModifySL(ulong ticket,double price)
+string LastTradeError()
+{ return trade.ResultRetcodeDescription()+" ["+IntegerToString((int)trade.ResultRetcode())+"]"; }
+string EscapeJson(string value)
 {
- if(!OwnPosition(ticket)||price<=0)return false;
- double tp=PositionGetDouble(POSITION_TP),old=PositionGetDouble(POSITION_SL);
- long ty=PositionGetInteger(POSITION_TYPE);double bid=SymbolInfoDouble(TradeSymbol,SYMBOL_BID),ask=SymbolInfoDouble(TradeSymbol,SYMBOL_ASK);
- int stop=(int)SymbolInfoInteger(TradeSymbol,SYMBOL_TRADE_STOPS_LEVEL);double gap=stop*_Point;
- price=Norm(price);
- if(ty==POSITION_TYPE_BUY){if(price>=bid-gap|| (old>0&&price<old))return false;}
- else {if(price<=ask+gap||(old>0&&price>old))return false;}
- return trade.PositionModify(ticket,price,tp);
+   StringReplace(value,"\\","/");
+   StringReplace(value,"\"","'");
+   StringReplace(value,"\r","");
+   StringReplace(value,"\n","\\n");
+   return value;
 }
-bool ModifyTP(ulong ticket,double price)
+void SendResult(const long commandId,const string message)
 {
- if(!OwnPosition(ticket)||price<=0)return false;
- double sl=PositionGetDouble(POSITION_SL);long ty=PositionGetInteger(POSITION_TYPE);
- double bid=SymbolInfoDouble(TradeSymbol,SYMBOL_BID),ask=SymbolInfoDouble(TradeSymbol,SYMBOL_ASK);
- if((ty==POSITION_TYPE_BUY&&price<=ask)||(ty==POSITION_TYPE_SELL&&price>=bid))return false;
- return trade.PositionModify(ticket,sl,Norm(price));
+   string payload="{\"id\":"+IntegerToString(commandId)+",\"result\":{\"message\":\""+EscapeJson(message)+"\"}}";
+   string response; int code=0;
+   HttpRequest("POST","/bridge/result",payload,response,code);
 }
-bool OpenMarket(string side,double lot,double tpPts=10,double slPts=10)
+int CountPositions(const int side=-1)
 {
- lot=LotNorm(lot);if(lot<=0)return false;
- double ask=SymbolInfoDouble(TradeSymbol,SYMBOL_ASK),bid=SymbolInfoDouble(TradeSymbol,SYMBOL_BID);
- if(ask<=0||bid<=0)return false;
- double tp=0,sl=0;
- if(side=="BUY"){sl=Norm(ask-slPts*_Point);tp=Norm(ask+tpPts*_Point);return trade.Buy(lot,TradeSymbol,0,sl,tp,"AZZAM_VIP");}
- sl=Norm(bid+slPts*_Point);tp=Norm(bid-tpPts*_Point);return trade.Sell(lot,TradeSymbol,0,sl,tp,"AZZAM_VIP");
+   int count=0;
+   for(int i=PositionsTotal()-1;i>=0;i--)
+   {
+      ulong ticket=PositionGetTicket(i);
+      if(!IsOurPosition(ticket)) continue;
+      long type=PositionGetInteger(POSITION_TYPE);
+      if(side<0 || (side==0 && type==POSITION_TYPE_BUY) || (side==1 && type==POSITION_TYPE_SELL)) count++;
+   }
+   return count;
 }
-bool OpenSignal(string side,double lot,double entry,double sl,double tp)
+string StatusMessage()
 {
- lot=LotNorm(lot);if(lot<=0||entry<=0||sl<=0||tp<=0)return false;
- entry=Norm(entry);sl=Norm(sl);tp=Norm(tp);
- double bid=SymbolInfoDouble(TradeSymbol,SYMBOL_BID),ask=SymbolInfoDouble(TradeSymbol,SYMBOL_ASK);
- if(side=="BUY" && !(sl<entry&&entry<tp))return false;
- if(side=="SELL" && !(tp<entry&&entry<sl))return false;
- double tol=SymbolInfoDouble(TradeSymbol,SYMBOL_TRADE_TICK_SIZE)*2;
- if(side=="BUY"&&MathAbs(entry-ask)<=tol)return trade.Buy(lot,TradeSymbol,0,sl,tp,"AZZAM_VIP");
- if(side=="SELL"&&MathAbs(entry-bid)<=tol)return trade.Sell(lot,TradeSymbol,0,sl,tp,"AZZAM_VIP");
- if(side=="BUY")return (entry<ask)?trade.BuyLimit(lot,entry,TradeSymbol,sl,tp,ORDER_TIME_GTC,0,"AZZAM_VIP"):trade.BuyStop(lot,entry,TradeSymbol,sl,tp,ORDER_TIME_GTC,0,"AZZAM_VIP");
- return (entry>bid)?trade.SellLimit(lot,entry,TradeSymbol,sl,tp,ORDER_TIME_GTC,0,"AZZAM_VIP"):trade.SellStop(lot,entry,TradeSymbol,sl,tp,ORDER_TIME_GTC,0,"AZZAM_VIP");
+   int buys=CountPositions(0),sells=CountPositions(1);
+   double floating=0;
+   for(int i=PositionsTotal()-1;i>=0;i--)
+   {
+      ulong ticket=PositionGetTicket(i);
+      if(IsOurPosition(ticket)) floating+=PositionGetDouble(POSITION_PROFIT)+PositionGetDouble(POSITION_SWAP);
+   }
+   return "📊 حالة AZZAM_VIP\nشراء: "+IntegerToString(buys)+
+          "\nبيع: "+IntegerToString(sells)+
+          "\nالإجمالي: "+IntegerToString(buys+sells)+
+          "\nالعائم: "+DoubleToString(floating,2);
 }
-void ManageStages()
+string AccountMessage()
 {
- for(int i=PositionsTotal()-1;i>=0;i--)
- {
-  ulong t=PositionGetTicket(i);if(!OwnPosition(t))continue;
-  double entry=PositionGetDouble(POSITION_PRICE_OPEN),tp3=PositionGetDouble(POSITION_TP),sl=PositionGetDouble(POSITION_SL),vol=PositionGetDouble(POSITION_VOLUME);
-  long ty=PositionGetInteger(POSITION_TYPE);if(tp3<=0||entry<=0)continue;
-  string key="AZV_STAGE_"+IntegerToString((long)t);int stage=(int)(GlobalVariableCheck(key)?GlobalVariableGet(key):0);
-  double dist=MathAbs(tp3-entry);double tp1=(ty==POSITION_TYPE_BUY)?entry+dist*TP1_Fraction:entry-dist*TP1_Fraction;
-  double tp2=(ty==POSITION_TYPE_BUY)?entry+dist*TP2_Fraction:entry-dist*TP2_Fraction;
-  double px=(ty==POSITION_TYPE_BUY)?SymbolInfoDouble(TradeSymbol,SYMBOL_BID):SymbolInfoDouble(TradeSymbol,SYMBOL_ASK);
-  bool hit2=(ty==POSITION_TYPE_BUY)?px>=tp2:px<=tp2;bool hit1=(ty==POSITION_TYPE_BUY)?px>=tp1:px<=tp1;
-  if(hit2&&stage<2)
-  {
-   double closeVol=LotNorm(vol*0.5);double minv=SymbolInfoDouble(TradeSymbol,SYMBOL_VOLUME_MIN);
-   if(vol-closeVol>=minv && trade.PositionClosePartial(t,closeVol)){ModifySL(t,tp1);GlobalVariableSet(key,2);}
-   else if(ModifySL(t,tp1))GlobalVariableSet(key,2);
-  }
-  else if(hit1&&stage<1)
-  {
-   double closeVol=LotNorm(vol*0.3333333333);double minv=SymbolInfoDouble(TradeSymbol,SYMBOL_VOLUME_MIN);
-   if(vol-closeVol>=minv && trade.PositionClosePartial(t,closeVol)){ModifySL(t,entry);GlobalVariableSet(key,1);}
-   else if(ModifySL(t,entry))GlobalVariableSet(key,1);
-  }
- }
+   return "💳 الرصيد: "+DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2)+
+          "\n💰 Equity: "+DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY),2)+
+          "\nالهامش المتاح: "+DoubleToString(AccountInfoDouble(ACCOUNT_MARGIN_FREE),2);
 }
-void Process(string j,long id)
+bool ChangeStop(const ulong ticket,double newSL)
 {
- string a=Upper(JStr(j,"action")),side=Upper(JStr(j,"side"));ulong ticket=(ulong)JLong(j,"ticket",0);
- double lot=JNum(j,"lot",FixedLot),entry=JNum(j,"entry",0),sl=JNum(j,"sl",0),tp=JNum(j,"tp",0),price=JNum(j,"price",0);
- if(a=="STATUS"){Reply(id,StatusText());return;}if(a=="ACCOUNT"){Reply(id,AccountText());return;}
- if(a=="PAUSE"){paused=true;Reply(id,"⏸ تم إيقاف استقبال أوامر التداول.");return;}
- if(a=="RESUME"){paused=false;Reply(id,"▶️ تم استئناف استقبال أوامر التداول.");return;}
- if(paused){Reply(id,"⏸ استقبال أوامر التداول متوقف حالياً.");return;}
- if(!EnableLiveTrading){Reply(id,"❌ التداول الحقيقي غير مفعّل في إعدادات MT5. لم تُرسل أي صفقة.");return;}
- bool ok=false;string msg="";
- if(a=="OPEN_MARKET"){ok=OpenMarket(side,lot,JNum(j,"tp_points",10),JNum(j,"sl_points",10));msg=ok?"✅ تم تفعيل الصفقة بنجاح\n🆔 "+IntegerToString((long)trade.ResultOrder()):"❌ تعذر تفعيل الصفقة: "+TradeError();}
- else if(a=="OPEN"){ok=OpenSignal(side,lot,entry,sl,tp);msg=ok?"✅ تم إرسال الصفقة/الأمر بنجاح\n🆔 "+IntegerToString((long)trade.ResultOrder()):"❌ تعذر تفعيل الصفقة: "+TradeError();}
- else if(a=="CLOSE_ALL"||a=="CLOSE_SIDE")
- {
-  int done=0;for(int i=PositionsTotal()-1;i>=0;i--){ulong t=PositionGetTicket(i);if(!OwnPosition(t))continue;long ty=PositionGetInteger(POSITION_TYPE);if(a=="CLOSE_SIDE"&& !((side=="BUY"&&ty==POSITION_TYPE_BUY)||(side=="SELL"&&ty==POSITION_TYPE_SELL)))continue;if(trade.PositionClose(t))done++;}
-  Reply(id,"✅ تم إغلاق "+IntegerToString(done)+" صفقة.");return;
- }
- else if(a=="CLOSE_TICKET"){ok=OwnPosition(ticket)&&trade.PositionClose(ticket);msg=ok?"✅ تم إغلاق الصفقة بنجاح.":"❌ تعذر إغلاق الصفقة: "+TradeError();}
- else if(a=="MODIFY_SL"||a=="PROTECT_ALL")
- {
-  int done=0;if(a=="MODIFY_SL"&&ticket>0){if(ModifySL(ticket,price))done++;}
-  else for(int i=PositionsTotal()-1;i>=0;i--){ulong t=PositionGetTicket(i);if(!OwnPosition(t))continue;double p=(a=="PROTECT_ALL")?PositionGetDouble(POSITION_PRICE_OPEN):price;if(ModifySL(t,p))done++;}
-  Reply(id,"🔒 تم تعديل الاستوب لعدد "+IntegerToString(done)+" صفقة.");return;
- }
- else if(a=="MODIFY_TP")
- {
-  int done=0;for(int i=PositionsTotal()-1;i>=0;i--){ulong t=PositionGetTicket(i);if(!OwnPosition(t))continue;if(ticket>0&&t!=ticket)continue;if(ModifyTP(t,price))done++;}
-  Reply(id,"🎯 تم تعديل الهدف لعدد "+IntegerToString(done)+" صفقة.");return;
- }
- else if(a=="PENDING_BUY"||a=="PENDING_SELL")
- {
-  string sd=(a=="PENDING_BUY")?"BUY":"SELL";ok=OpenSignal(sd,lot,entry,sl,tp);msg=ok?"⏳ تم تفعيل الأمر المعلق. رقم الأمر: "+IntegerToString((long)trade.ResultOrder()):"❌ تعذر تنفيذ الأمر المعلق: "+TradeError();
- }
- else if(a=="CANCEL_PENDING"||a=="CANCEL_PENDING_ALL")
- {
-  int done=0;for(int i=OrdersTotal()-1;i>=0;i--){ulong t=OrderGetTicket(i);if(!OwnOrder(t))continue;if(a=="CANCEL_PENDING"&&ticket>0&&t!=ticket)continue;if(trade.OrderDelete(t))done++;}
-  Reply(id,"🚫 تم إلغاء "+IntegerToString(done)+" أمر معلق.");return;
- }
- else {Reply(id,"❌ الأمر غير معروف أو غير مدعوم.");return;}
- Reply(id,msg);
+   if(!IsOurPosition(ticket) || newSL<=0) return false;
+   double oldTP=PositionGetDouble(POSITION_TP);
+   double oldSL=PositionGetDouble(POSITION_SL);
+   long type=PositionGetInteger(POSITION_TYPE);
+   double bid=SymbolInfoDouble(TradeSymbol,SYMBOL_BID);
+   double ask=SymbolInfoDouble(TradeSymbol,SYMBOL_ASK);
+   double minGap=(double)SymbolInfoInteger(TradeSymbol,SYMBOL_TRADE_STOPS_LEVEL)*_Point;
+   newSL=NormalizePrice(newSL);
+   if(type==POSITION_TYPE_BUY)
+   {
+      if(newSL>=bid-minGap || (oldSL>0 && newSL<oldSL)) return false;
+   }
+   else
+   {
+      if(newSL<=ask+minGap || (oldSL>0 && newSL>oldSL)) return false;
+   }
+   return trade.PositionModify(ticket,newSL,oldTP);
 }
-void Poll()
+bool ChangeTarget(const ulong ticket,double newTP)
 {
- string body;int code=0;if(!Http("GET","/bridge/next","",body,code))return;
- if(Has(body,"\"command\":null"))return;
- long id=JLong(body,"id",0);if(id<=0)return;
- Process(body,id);
+   if(!IsOurPosition(ticket) || newTP<=0) return false;
+   double oldSL=PositionGetDouble(POSITION_SL);
+   long type=PositionGetInteger(POSITION_TYPE);
+   double bid=SymbolInfoDouble(TradeSymbol,SYMBOL_BID);
+   double ask=SymbolInfoDouble(TradeSymbol,SYMBOL_ASK);
+   newTP=NormalizePrice(newTP);
+   if((type==POSITION_TYPE_BUY && newTP<=ask) || (type==POSITION_TYPE_SELL && newTP>=bid)) return false;
+   return trade.PositionModify(ticket,oldSL,newTP);
+}
+bool OpenMarket(const string side,double lots,double tpPoints=10,double slPoints=10)
+{
+   lots=NormalizeVolume(lots);
+   if(lots<=0) return false;
+   double ask=SymbolInfoDouble(TradeSymbol,SYMBOL_ASK);
+   double bid=SymbolInfoDouble(TradeSymbol,SYMBOL_BID);
+   if(ask<=0 || bid<=0) return false;
+   double point=SymbolInfoDouble(TradeSymbol,SYMBOL_POINT);
+   double tp=0,sl=0;
+   if(side=="BUY")
+   {
+      sl=NormalizePrice(ask-slPoints*point);
+      tp=NormalizePrice(ask+tpPoints*point);
+      return trade.Buy(lots,TradeSymbol,0,sl,tp,"AZZAM_VIP");
+   }
+   if(side=="SELL")
+   {
+      sl=NormalizePrice(bid+slPoints*point);
+      tp=NormalizePrice(bid-tpPoints*point);
+      return trade.Sell(lots,TradeSymbol,0,sl,tp,"AZZAM_VIP");
+   }
+   return false;
+}
+bool OpenAtEntry(const string side,double lots,double entry,double sl,double tp,
+                 const double tp1=0,const double tp2=0)
+{
+   lots=NormalizeVolume(lots);
+   if(lots<=0 || entry<=0 || sl<=0 || tp<=0) return false;
+   entry=NormalizePrice(entry); sl=NormalizePrice(sl); tp=NormalizePrice(tp);
+   if(side=="BUY" && !(sl<entry && entry<tp)) return false;
+   if(side=="SELL" && !(tp<entry && entry<sl)) return false;
+
+   double ask=SymbolInfoDouble(TradeSymbol,SYMBOL_ASK);
+   double bid=SymbolInfoDouble(TradeSymbol,SYMBOL_BID);
+   double tolerance=SymbolInfoDouble(TradeSymbol,SYMBOL_TRADE_TICK_SIZE)*2;
+   bool ok=false;
+   if(side=="BUY" && MathAbs(entry-ask)<=tolerance) ok=trade.Buy(lots,TradeSymbol,0,sl,tp,"AZZAM_VIP");
+   else if(side=="SELL" && MathAbs(entry-bid)<=tolerance) ok=trade.Sell(lots,TradeSymbol,0,sl,tp,"AZZAM_VIP");
+   else if(side=="BUY" && entry<ask) ok=trade.BuyLimit(lots,entry,TradeSymbol,sl,tp,ORDER_TIME_GTC,0,"AZZAM_VIP");
+   else if(side=="BUY") ok=trade.BuyStop(lots,entry,TradeSymbol,sl,tp,ORDER_TIME_GTC,0,"AZZAM_VIP");
+   else if(side=="SELL" && entry>bid) ok=trade.SellLimit(lots,entry,TradeSymbol,sl,tp,ORDER_TIME_GTC,0,"AZZAM_VIP");
+   else if(side=="SELL") ok=trade.SellStop(lots,entry,TradeSymbol,sl,tp,ORDER_TIME_GTC,0,"AZZAM_VIP");
+
+   if(ok && (tp1>0 || tp2>0))
+   {
+      ulong ref=(ulong)trade.ResultOrder();
+      if(ref>0)
+      {
+         if(tp1>0) GlobalVariableSet("AZV_TP1_"+IntegerToString((long)ref),tp1);
+         if(tp2>0) GlobalVariableSet("AZV_TP2_"+IntegerToString((long)ref),tp2);
+      }
+   }
+   return ok;
+}
+void ManageStagedProfit()
+{
+   for(int i=PositionsTotal()-1;i>=0;i--)
+   {
+      ulong ticket=PositionGetTicket(i);
+      if(!IsOurPosition(ticket)) continue;
+      long type=PositionGetInteger(POSITION_TYPE);
+      double entry=PositionGetDouble(POSITION_PRICE_OPEN);
+      double finalTP=PositionGetDouble(POSITION_TP);
+      double volume=PositionGetDouble(POSITION_VOLUME);
+      ulong identifier=(ulong)PositionGetInteger(POSITION_IDENTIFIER);
+      if(entry<=0 || finalTP<=0) continue;
+
+      string suffix=IntegerToString((long)identifier);
+      string stageKey="AZV_STAGE_"+suffix;
+      int stage=(int)(GlobalVariableCheck(stageKey)?GlobalVariableGet(stageKey):0);
+      double tp1=GlobalVariableGet("AZV_TP1_"+suffix);
+      double tp2=GlobalVariableGet("AZV_TP2_"+suffix);
+      double distance=MathAbs(finalTP-entry);
+      if(tp1<=0) tp1=(type==POSITION_TYPE_BUY)?entry+distance/3.0:entry-distance/3.0;
+      if(tp2<=0) tp2=(type==POSITION_TYPE_BUY)?entry+distance*2.0/3.0:entry-distance*2.0/3.0;
+      double current=(type==POSITION_TYPE_BUY)?SymbolInfoDouble(TradeSymbol,SYMBOL_BID):SymbolInfoDouble(TradeSymbol,SYMBOL_ASK);
+      bool hit1=(type==POSITION_TYPE_BUY)?current>=tp1:current<=tp1;
+      bool hit2=(type==POSITION_TYPE_BUY)?current>=tp2:current<=tp2;
+      if(hit2 && stage<2)
+      {
+         double closeLots=NormalizeVolume(volume*TP2_ClosePercent/100.0);
+         double minLots=SymbolInfoDouble(TradeSymbol,SYMBOL_VOLUME_MIN);
+         if(closeLots>0 && volume-closeLots>=minLots) trade.PositionClosePartial(ticket,closeLots);
+         ChangeStop(ticket,tp1);
+         GlobalVariableSet(stageKey,2);
+      }
+      else if(hit1 && stage<1)
+      {
+         double closeLots=NormalizeVolume(volume*TP1_ClosePercent/100.0);
+         double minLots=SymbolInfoDouble(TradeSymbol,SYMBOL_VOLUME_MIN);
+         if(closeLots>0 && volume-closeLots>=minLots) trade.PositionClosePartial(ticket,closeLots);
+         ChangeStop(ticket,entry);
+         GlobalVariableSet(stageKey,1);
+      }
+   }
+}
+void ProcessCommand(const string json,const long commandId)
+{
+   string action=UpperCase(JsonString(json,"action"));
+   string side=UpperCase(JsonString(json,"side"));
+   ulong ticket=(ulong)JsonLong(json,"ticket",0);
+   double lots=JsonNumber(json,"lot",FixedLot);
+   double entry=JsonNumber(json,"entry",0);
+   double sl=JsonNumber(json,"sl",0);
+   double tp=JsonNumber(json,"tp",0);
+   double tp1=JsonNumber(json,"tp1",0);
+   double tp2=JsonNumber(json,"tp2",0);
+   double price=JsonNumber(json,"price",0);
+
+   if(action=="STATUS") { SendResult(commandId,StatusMessage()); return; }
+   if(action=="ACCOUNT" || action=="REPORT") { SendResult(commandId,AccountMessage()+"\n"+StatusMessage()); return; }
+   if(action=="PAUSE") { g_paused=true; SendResult(commandId,"⏸ تم إيقاف استقبال أوامر التداول."); return; }
+   if(action=="RESUME") { g_paused=false; SendResult(commandId,"▶️ تم استئناف استقبال أوامر التداول."); return; }
+   if(g_paused) { SendResult(commandId,"⏸ الناسخ متوقف. أرسل استئناف أولاً."); return; }
+   if(!EnableLiveTrading) { SendResult(commandId,"❌ التداول الحقيقي غير مفعّل في إعدادات MT5؛ لم يتم إرسال أي أمر."); return; }
+
+   bool ok=false;
+   string message="";
+   if(action=="OPEN_MARKET")
+   {
+      ok=OpenMarket(side,lots,JsonNumber(json,"tp_points",10),JsonNumber(json,"sl_points",10));
+      message=ok?"✅ تم تفعيل الصفقة بنجاح. رقم العملية: "+IntegerToString((long)trade.ResultOrder()):
+                 "❌ فشل فتح الصفقة: "+LastTradeError();
+   }
+   else if(action=="OPEN" || action=="PENDING_BUY" || action=="PENDING_SELL")
+   {
+      if(action=="PENDING_BUY") side="BUY";
+      if(action=="PENDING_SELL") side="SELL";
+      ok=OpenAtEntry(side,lots,entry,sl,tp,tp1,tp2);
+      message=ok?"✅ تم إرسال الصفقة/الأمر بنجاح. رقم العملية: "+IntegerToString((long)trade.ResultOrder()):
+                 "❌ فشل إرسال الصفقة: "+LastTradeError();
+   }
+   else if(action=="CLOSE_ALL" || action=="CLOSE_SIDE")
+   {
+      int closed=0,failed=0;
+      for(int i=PositionsTotal()-1;i>=0;i--)
+      {
+         ulong pos=PositionGetTicket(i);
+         if(!IsOurPosition(pos)) continue;
+         long type=PositionGetInteger(POSITION_TYPE);
+         if(action=="CLOSE_SIDE" && !((side=="BUY" && type==POSITION_TYPE_BUY)||(side=="SELL" && type==POSITION_TYPE_SELL))) continue;
+         if(trade.PositionClose(pos)) closed++; else failed++;
+      }
+      SendResult(commandId,"تم الإغلاق. الناجح: "+IntegerToString(closed)+"، الفاشل: "+IntegerToString(failed)+".");
+      return;
+   }
+   else if(action=="CLOSE_TICKET")
+   {
+      ok=IsOurPosition(ticket) && trade.PositionClose(ticket);
+      message=ok?"✅ تم إغلاق الصفقة رقم "+IntegerToString((long)ticket):
+                 "❌ تعذر إغلاق الصفقة: "+LastTradeError();
+   }
+   else if(action=="MODIFY_SL" || action=="MOVE_STOP" || action=="PROTECT_ALL")
+   {
+      int changed=0;
+      for(int i=PositionsTotal()-1;i>=0;i--)
+      {
+         ulong pos=PositionGetTicket(i);
+         if(!IsOurPosition(pos) || (ticket>0 && pos!=ticket)) continue;
+         double newSL=price;
+         if(action=="PROTECT_ALL") newSL=PositionGetDouble(POSITION_PRICE_OPEN);
+         if(action=="MOVE_STOP" && price<=0) newSL=PositionGetDouble(POSITION_PRICE_OPEN);
+         if(ChangeStop(pos,newSL)) changed++;
+      }
+      SendResult(commandId,"🔒 تم نقل/تعديل الاستوب لعدد "+IntegerToString(changed)+" صفقة.");
+      return;
+   }
+   else if(action=="MODIFY_TP")
+   {
+      int changed=0;
+      for(int i=PositionsTotal()-1;i>=0;i--)
+      {
+         ulong pos=PositionGetTicket(i);
+         if(!IsOurPosition(pos) || (ticket>0 && pos!=ticket)) continue;
+         if(ChangeTarget(pos,price)) changed++;
+      }
+      SendResult(commandId,"🎯 تم تعديل الهدف لعدد "+IntegerToString(changed)+" صفقة.");
+      return;
+   }
+   else if(action=="CANCEL_PENDING" || action=="CANCEL_PENDING_ALL")
+   {
+      int cancelled=0,failed=0;
+      for(int i=OrdersTotal()-1;i>=0;i--)
+      {
+         ulong order=OrderGetTicket(i);
+         if(!IsOurOrder(order) || (action=="CANCEL_PENDING" && ticket>0 && order!=ticket)) continue;
+         if(trade.OrderDelete(order)) cancelled++; else failed++;
+      }
+      SendResult(commandId,"🚫 إلغاء المعلقات: "+IntegerToString(cancelled)+" ناجح، "+IntegerToString(failed)+" فاشل.");
+      return;
+   }
+   else { SendResult(commandId,"❌ الأمر غير معروف أو غير مدعوم من الإكسبرت."); return; }
+
+   SendResult(commandId,message);
+}
+void PollBridge()
+{
+   string body;
+   int code=0;
+   if(!HttpRequest("GET","/bridge/next","",body,code)) return;
+   if(Contains(body,"\"command\":null")) return;
+   long commandId=JsonLong(body,"id",0);
+   if(commandId<=0) return;
+   ProcessCommand(body,commandId);
 }
