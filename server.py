@@ -90,7 +90,13 @@ def parse_command(text):
     if not raw:
         return None, "أرسل أمراً واضحاً."
 
-    parts = raw.replace("،", " ").split()
+    parts = raw.replace("،", " ").replace(",", " ").split()
+    nums = []
+    for token in parts:
+        cleaned = token.replace(":", "").strip()
+        if _is_number(cleaned):
+            nums.append(float(cleaned))
+
     slash = parts[0].split("@")[0].lower() if parts else ""
     aliases = {
         "/status": {"action": "STATUS"},
@@ -98,6 +104,7 @@ def parse_command(text):
         "/resume": {"action": "RESUME"},
         "/account": {"action": "ACCOUNT"},
         "/balance": {"action": "ACCOUNT"},
+        "/report": {"action": "REPORT"},
         "/closeall": {"action": "CLOSE_ALL"},
         "/close_buy": {"action": "CLOSE_SIDE", "side": "BUY"},
         "/close_sell": {"action": "CLOSE_SIDE", "side": "SELL"},
@@ -107,96 +114,118 @@ def parse_command(text):
     if slash in aliases:
         return aliases[slash], None
 
-    # Structured Arabic channel signal:
-    # صفقة شراء الذهب XAUUSD / الدخول: 3768 / هدفك: 3778 / استوبك: 3758
+    # Structured signal format: direction + entry + TP(s) + SL.
     if "صفقة" in raw and ("شراء" in raw or "بيع" in raw):
         direction = "BUY" if "شراء" in raw else "SELL"
         values = {}
-        for key, labels in {
-            "entry": ("الدخول", "دخول"),
-            "tp1": ("الهدف الأول", "هدف أول", "TP1"),
-            "tp2": ("الهدف الثاني", "هدف ثاني", "TP2"),
-            "tp3": ("الهدف الثالث", "هدف ثالث", "TP3"),
-            "tp": ("هدفك", "الهدف", "هدف", "TP"),
-            "sl": ("استوبك", "الاستوب", "وقف الخسارة", "ستوب", "SL"),
-        }.items():
+        label_sets = {
+            "entry": ("الدخول", "دخول", "entry"),
+            "tp1": ("الهدف الأول", "هدف أول", "tp1"),
+            "tp2": ("الهدف الثاني", "هدف ثاني", "tp2"),
+            "tp3": ("الهدف الثالث", "هدف ثالث", "tp3"),
+            "tp": ("هدفك", "الهدف النهائي", "الهدف", "take profit", "tp"),
+            "sl": ("استوبك", "الاستوب", "وقف الخسارة", "ستوب", "stop loss", "sl"),
+        }
+        for key, labels in label_sets.items():
             for label in labels:
-                match = re.search(rf"{re.escape(label)}\s*[:：]?\s*(-?\d+(?:[.,]\d+)?)", raw)
+                match = re.search(rf"{re.escape(label)}\\s*[:：]?\\s*(-?\\d+(?:[.,]\\d+)?)", raw, re.IGNORECASE)
                 if match:
                     values[key] = float(match.group(1).replace(",", "."))
                     break
         if "tp3" in values:
             values["tp"] = values["tp3"]
         if not all(k in values for k in ("entry", "tp", "sl")):
-            return None, "الإشارة غير مكتملة. أرسل الدخول والهدف النهائي والاستوب بأرقام واضحة."
-        if values["entry"] <= 0 or values["tp"] <= 0 or values["sl"] <= 0:
-            return None, "أسعار الإشارة يجب أن تكون أكبر من صفر."
+            return None, "الإشارة ناقصة. أرسل الدخول والهدف النهائي والاستوب."
+        if min(values["entry"], values["tp"], values["sl"]) <= 0:
+            return None, "الأسعار يجب أن تكون أكبر من صفر."
         if direction == "BUY" and not (values["sl"] < values["entry"] < values["tp"]):
-            return None, "إشارة الشراء غير صحيحة: يجب أن يكون الاستوب أقل من الدخول والهدف أعلى منه."
+            return None, "إشارة الشراء غير صحيحة: الاستوب < الدخول < الهدف."
         if direction == "SELL" and not (values["tp"] < values["entry"] < values["sl"]):
-            return None, "إشارة البيع غير صحيحة: يجب أن يكون الهدف أقل من الدخول والاستوب أعلى منه."
+            return None, "إشارة البيع غير صحيحة: الهدف < الدخول < الاستوب."
         payload = {"action": "OPEN", "side": direction, "symbol": "XAUUSD",
                    "entry": values["entry"], "tp": values["tp"], "sl": values["sl"]}
-        if "tp1" in values: payload["tp1"] = values["tp1"]
-        if "tp2" in values: payload["tp2"] = values["tp2"]
-        if "tp3" in values: payload["tp3"] = values["tp3"]
+        for key in ("tp1", "tp2", "tp3"):
+            if key in values:
+                payload[key] = values[key]
         return payload, None
 
-    side = parts[0].upper() if parts else ""
-    if side in ("BUY", "SELL", "شراء", "بيع"):
-        direction = "BUY" if side in ("BUY", "شراء") else "SELL"
-        nums = []
-        for item in parts[1:]:
-            try:
-                nums.append(float(item.replace(",", ".")))
-            except ValueError:
-                continue
-        if len(nums) >= 3:
-            return {"action": "OPEN", "side": direction, "symbol": "XAUUSD",
-                    "entry": nums[0], "tp": nums[1], "sl": nums[2]}, None
-        if len(nums) == 0 and ("مباشر" in low or len(parts) <= 3):
-            return {"action": "OPEN_MARKET", "side": direction, "symbol": "XAUUSD",
-                    "tp_points": 10, "sl_points": 10}, None
-        return None, "الصيغة: BUY XAUUSD ENTRY TP SL أو BUY مباشر"
-
-    if "دخول مباشر" in raw or "مباشر" in raw:
-        direction = "BUY" if ("شراء" in raw or "buy" in low) else "SELL"
-        return {"action": "OPEN_MARKET", "side": direction, "symbol": "XAUUSD",
-                "tp_points": 10, "sl_points": 10}, None
-
+    # Closing and account controls.
     if "حالة" in raw or "الصفقات المفتوحة" in raw:
         return {"action": "STATUS"}, None
+    if "تقرير" in raw or "كشف حساب" in raw:
+        return {"action": "REPORT"}, None
     if "الرصيد" in raw or "الحساب" in raw:
         return {"action": "ACCOUNT"}, None
-    if "إيقاف الناسخ" in raw:
+    if "إيقاف الناسخ" in raw or "إيقاف التداول" in raw:
         return {"action": "PAUSE"}, None
     if "استئناف الناسخ" in raw or "تشغيل الناسخ" in raw:
         return {"action": "RESUME"}, None
-    if "إغلاق جميع" in raw:
+    if "إغلاق جميع" in raw or "إغلاق الكل" in raw:
         return {"action": "CLOSE_ALL"}, None
     if "إغلاق شراء" in raw:
         return {"action": "CLOSE_SIDE", "side": "BUY"}, None
     if "إغلاق بيع" in raw:
         return {"action": "CLOSE_SIDE", "side": "SELL"}, None
-    if "تأمين الدخول" in raw or "نقل الاستوب للتعادل" in raw:
-        return {"action": "PROTECT_ALL"}, None
-    if "تعديل الاستوب" in raw or "تعديل وقف" in raw:
-        nums = [float(x.replace(",", ".")) for x in parts if _is_number(x)]
-        if nums:
-            return {"action": "MODIFY_SL", "ticket": int(nums[0]) if len(nums)>1 else 0,
-                    "price": nums[-1]}, None
-    if "تعديل الهدف" in raw or "تعديل tp" in low:
-        nums = [float(x.replace(",", ".")) for x in parts if _is_number(x)]
-        if nums:
-            return {"action": "MODIFY_TP", "ticket": int(nums[0]) if len(nums)>1 else 0,
-                    "price": nums[-1]}, None
-    if "إلغاء جميع المعلقات" in raw:
-        return {"action": "CANCEL_PENDING_ALL"}, None
-    if "إلغاء المعلق" in raw:
-        nums = [int(float(x)) for x in parts if _is_number(x)]
-        return {"action": "CANCEL_PENDING", "ticket": nums[0] if nums else 0}, None
-    return None, "الأمر غير معروف. استخدم BUY/SELL أوامر الإدارة المعتمدة."
+    if "إغلاق صفقة" in raw or "إغلاق تذكرة" in raw or "close ticket" in low:
+        if not nums:
+            return None, "أرسل رقم تذكرة الصفقة بعد أمر الإغلاق."
+        return {"action": "CLOSE_TICKET", "ticket": int(nums[0])}, None
 
+    if "تأمين الدخول" in raw or "نقل الاستوب للتعادل" in raw or "حماية جميع" in raw:
+        return {"action": "PROTECT_ALL"}, None
+    if "نقل الاستوب" in raw or "تحريك الاستوب" in raw or "move stop" in low:
+        ticket = int(nums[0]) if len(nums) > 1 else 0
+        price = nums[-1] if nums else 0
+        return {"action": "MOVE_STOP", "ticket": ticket, "price": price}, None
+    if "تعديل الاستوب" in raw or "تعديل وقف" in raw:
+        if not nums:
+            return None, "أرسل سعر الاستوب، ويمكن إضافة رقم التذكرة."
+        return {"action": "MODIFY_SL", "ticket": int(nums[0]) if len(nums) > 1 else 0,
+                "price": nums[-1]}, None
+    if "تعديل الهدف" in raw or "تعديل tp" in low:
+        if not nums:
+            return None, "أرسل سعر الهدف، ويمكن إضافة رقم التذكرة."
+        return {"action": "MODIFY_TP", "ticket": int(nums[0]) if len(nums) > 1 else 0,
+                "price": nums[-1]}, None
+
+    if "إلغاء جميع المعلقات" in raw or "إلغاء كل المعلقات" in raw:
+        return {"action": "CANCEL_PENDING_ALL"}, None
+    if "إلغاء المعلق" in raw or "حذف المعلق" in raw:
+        return {"action": "CANCEL_PENDING", "ticket": int(nums[0]) if nums else 0}, None
+
+    # Pending order command: معلق شراء lot entry sl tp.
+    if "معلق" in raw and ("شراء" in raw or "بيع" in raw):
+        if len(nums) < 4:
+            return None, "صيغة المعلق: معلق شراء [اللوت] [الدخول] [SL] [TP]."
+        direction = "BUY" if "شراء" in raw else "SELL"
+        lot, entry, stop, target = nums[:4]
+        return {"action": "PENDING_BUY" if direction == "BUY" else "PENDING_SELL",
+                "side": direction, "lot": lot, "entry": entry, "sl": stop, "tp": target}, None
+
+    # Market commands, with optional explicit stop and target.
+    if parts and parts[0].upper() in ("BUY", "SELL", "شراء", "بيع"):
+        direction = "BUY" if parts[0].upper() in ("BUY", "شراء") else "SELL"
+        is_direct = "مباشر" in raw or len(nums) <= 1
+        if is_direct:
+            lot = nums[0] if nums else 0.01
+            if len(nums) >= 3:
+                return {"action": "OPEN_MARKET", "side": direction, "lot": lot,
+                        "sl": nums[1], "tp": nums[2], "tp_points": 10, "sl_points": 10}, None
+            return {"action": "OPEN_MARKET", "side": direction, "lot": lot,
+                    "tp_points": 10, "sl_points": 10}, None
+        if len(nums) >= 3:
+            lot, stop, target = nums[:3]
+            return {"action": "OPEN_MARKET", "side": direction, "lot": lot,
+                    "sl": stop, "tp": target, "tp_points": 10, "sl_points": 10}, None
+        return None, "الصيغة: شراء مباشر [اللوت] أو شراء [اللوت] [SL] [TP]."
+
+    if "دخول مباشر" in raw or "مباشر" in raw:
+        direction = "BUY" if ("شراء" in raw or "buy" in low) else "SELL"
+        lot = nums[0] if nums else 0.01
+        return {"action": "OPEN_MARKET", "side": direction, "lot": lot,
+                "tp_points": 10, "sl_points": 10}, None
+
+    return None, "الأمر غير معروف. راجع /help أو أرسل أمراً بصيغة شراء/بيع واضحة."
 
 def _is_number(value):
     try:
