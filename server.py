@@ -589,7 +589,7 @@ def realized_points_message():
 def send_weekly_report(now=None):
     tz = timezone(timedelta(hours=3))
     now = now or datetime.now(tz)
-    week_start = now.date() - timedelta(days=now.weekday())
+    week_start = now.date() - timedelta(days=now.weekday() + 7)
     week_end = week_start + timedelta(days=7)
     start_ts = int(datetime.combine(week_start, datetime.min.time(), tzinfo=tz).timestamp())
     end_ts = int(datetime.combine(week_end, datetime.min.time(), tzinfo=tz).timestamp())
