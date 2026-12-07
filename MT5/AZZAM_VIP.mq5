@@ -3,7 +3,7 @@
 //| Real broker orders via CTrade. Compile and verify before live use.|
 //+------------------------------------------------------------------+
 #property strict
-#property version   "3.02"
+#property version   "3.03"
 #property description "AZZAM_VIP Telegram bridge - XAUUSD live execution"
 
 #include <Trade/Trade.mqh>
@@ -41,6 +41,75 @@ int OnInit()
    return INIT_SUCCEEDED;
 }
 void OnDeinit(const int reason) { EventKillTimer(); }
+
+string DealReasonCode(const long reason)
+{
+   if(reason==DEAL_REASON_TP) return "TP";
+   if(reason==DEAL_REASON_SL) return "SL";
+   return "CLOSE";
+}
+void ReportClosedDeal(const ulong deal)
+{
+   if(!HistoryDealSelect(deal)) return;
+   if(HistoryDealGetString(deal,DEAL_SYMBOL)!=TradeSymbol ||
+      HistoryDealGetInteger(deal,DEAL_MAGIC)!=MagicNumber) return;
+   long entryType=HistoryDealGetInteger(deal,DEAL_ENTRY);
+   if(entryType!=DEAL_ENTRY_OUT && entryType!=DEAL_ENTRY_OUT_BY && entryType!=DEAL_ENTRY_INOUT) return;
+
+   ulong positionId=(ulong)HistoryDealGetInteger(deal,DEAL_POSITION_ID);
+   if(positionId==0 || !HistorySelectByPosition(positionId)) return;
+   double weightedEntry=0,entryVolume=0;
+   string side="";
+   for(int i=0;i<HistoryDealsTotal();i++)
+   {
+      ulong item=HistoryDealGetTicket(i);
+      if(item==0 || HistoryDealGetInteger(item,DEAL_ENTRY)!=DEAL_ENTRY_IN) continue;
+      if(HistoryDealGetString(item,DEAL_SYMBOL)!=TradeSymbol ||
+         HistoryDealGetInteger(item,DEAL_MAGIC)!=MagicNumber) continue;
+      long dealType=HistoryDealGetInteger(item,DEAL_TYPE);
+      if(dealType!=DEAL_TYPE_BUY && dealType!=DEAL_TYPE_SELL) continue;
+      double vol=HistoryDealGetDouble(item,DEAL_VOLUME);
+      weightedEntry+=HistoryDealGetDouble(item,DEAL_PRICE)*vol;
+      entryVolume+=vol;
+      side=(dealType==DEAL_TYPE_BUY)?"BUY":"SELL";
+   }
+   if(entryVolume<=0 || side=="") return;
+
+   double entryPrice=weightedEntry/entryVolume;
+   double closePrice=HistoryDealGetDouble(deal,DEAL_PRICE);
+   double volume=HistoryDealGetDouble(deal,DEAL_VOLUME);
+   double point=SymbolInfoDouble(TradeSymbol,SYMBOL_POINT);
+   if(point<=0 || closePrice<=0) return;
+   double points=(side=="BUY")?(closePrice-entryPrice)/point:(entryPrice-closePrice)/point;
+   double profit=HistoryDealGetDouble(deal,DEAL_PROFIT)+
+                 HistoryDealGetDouble(deal,DEAL_SWAP)+
+                 HistoryDealGetDouble(deal,DEAL_COMMISSION);
+   long closedAt=HistoryDealGetInteger(deal,DEAL_TIME);
+   string reason=DealReasonCode(HistoryDealGetInteger(deal,DEAL_REASON));
+   string payload="{";
+   payload+="\"deal_ticket\":"+IntegerToString((long)deal)+",";
+   payload+="\"position_ticket\":"+IntegerToString((long)positionId)+",";
+   payload+="\"side\":\""+side+"\",";
+   payload+="\"entry_price\":"+DoubleToString(entryPrice,SymbolDigits())+",";
+   payload+="\"close_price\":"+DoubleToString(closePrice,SymbolDigits())+",";
+   payload+="\"volume\":"+DoubleToString(volume,2)+",";
+   payload+="\"profit\":"+DoubleToString(profit,2)+",";
+   payload+="\"points\":"+DoubleToString(points,1)+",";
+   payload+="\"reason\":\""+reason+"\",";
+   payload+="\"closed_at\":"+IntegerToString(closedAt);
+   payload+="}";
+   string response; int code=0;
+   if(!HttpRequest("POST","/bridge/trade-closed",payload,response,code))
+      Print("AZZAM_VIP: trade-close report failed. HTTP=",code," response=",response);
+}
+void OnTradeTransaction(const MqlTradeTransaction &trans,
+                        const MqlTradeRequest &request,
+                        const MqlTradeResult &result)
+{
+   if(trans.type==TRADE_TRANSACTION_DEAL_ADD && trans.deal>0)
+      ReportClosedDeal(trans.deal);
+}
+
 void OnTimer()
 {
    if(g_busy) return;
