@@ -39,7 +39,7 @@ int OnInit()
  return INIT_SUCCEEDED;
 }
 void OnDeinit(const int reason){EventKillTimer();}
-void OnTimer(){if(busy)return;busy=true;if(EnableLiveTrading && EnableStagedProfit && !paused) ManageStages(); Poll();busy=false;}
+void OnTimer(){if(busy)return;busy=true;if(EnableLiveTrading && EnableStagedProfit) ManageStages(); Poll();busy=false;}
 
 string Headers(){return "Authorization: Bearer "+BridgeToken+"\r\n";}
 bool Http(string method,string path,string payload,string &out,int &code)
