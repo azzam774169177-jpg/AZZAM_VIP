@@ -329,19 +329,20 @@ void ProcessCommand(const string json,const long commandId)
    if(action=="ACCOUNT" || action=="REPORT") { SendResult(commandId,AccountMessage()+"\n"+StatusMessage()); return; }
    if(action=="PAUSE") { g_paused=true; SendResult(commandId,"⏸ تم إيقاف استقبال أوامر التداول."); return; }
    if(action=="RESUME") { g_paused=false; SendResult(commandId,"▶️ تم استئناف استقبال أوامر التداول."); return; }
-   if(g_paused) { SendResult(commandId,"⏸ الناسخ متوقف. أرسل استئناف أولاً."); return; }
-   if(!EnableLiveTrading) { SendResult(commandId,"❌ التداول الحقيقي غير مفعّل في إعدادات MT5؛ لم يتم إرسال أي أمر."); return; }
-
    bool ok=false;
    string message="";
    if(action=="OPEN_MARKET")
    {
+      if(g_paused) { SendResult(commandId,"⏸ الناسخ متوقف؛ لم يتم فتح صفقة جديدة."); return; }
+      if(!EnableLiveTrading) { SendResult(commandId,"❌ التداول الحقيقي غير مفعّل؛ لم يتم فتح صفقة."); return; }
       ok=OpenMarket(side,lots,JsonNumber(json,"tp_points",10),JsonNumber(json,"sl_points",10),sl,tp);
       message=ok?"✅ تم تفعيل الصفقة بنجاح. رقم العملية: "+IntegerToString((long)trade.ResultOrder()):
                  "❌ فشل فتح الصفقة: "+LastTradeError();
    }
    else if(action=="OPEN" || action=="PENDING_BUY" || action=="PENDING_SELL")
    {
+      if(g_paused) { SendResult(commandId,"⏸ الناسخ متوقف؛ لم يتم إرسال صفقة أو أمر معلق."); return; }
+      if(!EnableLiveTrading) { SendResult(commandId,"❌ التداول الحقيقي غير مفعّل؛ لم يتم إرسال الصفقة."); return; }
       if(action=="PENDING_BUY") side="BUY";
       if(action=="PENDING_SELL") side="SELL";
       ok=OpenAtEntry(side,lots,entry,sl,tp,tp1,tp2);
