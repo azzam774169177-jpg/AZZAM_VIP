@@ -90,6 +90,22 @@ def parse_command(text):
         return None, "أرسل أمراً واضحاً."
 
     parts = raw.replace("،", " ").split()
+    slash = parts[0].split("@")[0].lower() if parts else ""
+    aliases = {
+        "/status": {"action": "STATUS"},
+        "/pause": {"action": "PAUSE"},
+        "/resume": {"action": "RESUME"},
+        "/account": {"action": "ACCOUNT"},
+        "/balance": {"action": "ACCOUNT"},
+        "/closeall": {"action": "CLOSE_ALL"},
+        "/close_buy": {"action": "CLOSE_SIDE", "side": "BUY"},
+        "/close_sell": {"action": "CLOSE_SIDE", "side": "SELL"},
+        "/protect": {"action": "PROTECT_ALL"},
+        "/cancelpending": {"action": "CANCEL_PENDING_ALL"},
+    }
+    if slash in aliases:
+        return aliases[slash], None
+
     side = parts[0].upper() if parts else ""
     if side in ("BUY", "SELL", "شراء", "بيع"):
         direction = "BUY" if side in ("BUY", "شراء") else "SELL"
