@@ -123,6 +123,13 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
       {
          ulong orderId=(ulong)HistoryDealGetInteger(trans.deal,DEAL_ORDER);
          ulong positionId=(ulong)HistoryDealGetInteger(trans.deal,DEAL_POSITION_ID);
+         string sequenceKey="AZV_PENDING_SEQ_"+IntegerToString((long)orderId);
+         if(GlobalVariableCheck(sequenceKey))
+         {
+            long tradeSequence=(long)GlobalVariableGet(sequenceKey);
+            ReportPendingActivation(tradeSequence,orderId,positionId);
+            GlobalVariableDel(sequenceKey);
+         }
          string orderSuffix=IntegerToString((long)orderId);
          string key1="AZV_PENDING_TP1_"+orderSuffix;
          string key2="AZV_PENDING_TP2_"+orderSuffix;
@@ -269,6 +276,15 @@ void SendResult(const long commandId,const string message)
    string payload="{\"id\":"+IntegerToString(commandId)+",\"result\":{\"message\":\""+EscapeJson(message)+"\"}}";
    string response; int code=0;
    HttpRequest("POST","/bridge/result",payload,response,code);
+}
+void ReportPendingActivation(const long tradeSequence,const ulong orderTicket,const ulong positionTicket)
+{
+   if(tradeSequence<=0 || positionTicket==0) return;
+   string payload=StringFormat("{\\"trade_seq\\":%I64d,\\"order_ticket\\":%I64u,\\"position_ticket\\":%I64u}",
+                               tradeSequence,orderTicket,positionTicket);
+   string response; int code=0;
+   if(!HttpRequest("POST","/bridge/trade-activated",payload,response,code))
+      Print("AZZAM_VIP: pending activation notification failed. HTTP=",code);
 }
 int CountPositions(const int side=-1)
 {
@@ -485,7 +501,12 @@ void ProcessCommand(const string json,const long commandId)
       if(action=="PENDING_BUY") side="BUY";
       if(action=="PENDING_SELL") side="SELL";
       ok=OpenAtEntry(side,lots,entry,sl,tp,tp1,tp2);
-      message=ok?(trade.ResultDeal()>0?OpenSuccessMessage(tradeSequence):"تم قبول الأمر المعلق بنجاح ✅\\nرقم الأمر 🆔: "+IntegerToString((long)trade.ResultOrder())):
+      if(ok && trade.ResultDeal()==0 && trade.ResultOrder()>0 && tradeSequence>0)
+      {
+         string sequenceKey="AZV_PENDING_SEQ_"+IntegerToString((long)trade.ResultOrder());
+         GlobalVariableSet(sequenceKey,(double)tradeSequence);
+      }
+      message=ok?(trade.ResultDeal()>0?OpenSuccessMessage(tradeSequence):"تم قبول الأمر المعلق بنجاح ✅\\n🆔: "+IntegerToString(tradeSequence)):
                  "❌ فشل إرسال الصفقة: "+LastTradeError();
    }
    else if(action=="CLOSE_ALL" || action=="CLOSE_SIDE")
