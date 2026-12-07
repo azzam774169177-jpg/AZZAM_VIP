@@ -210,20 +210,20 @@ def parse_command(text):
             lot = nums[0] if nums else 0.01
             if len(nums) >= 3:
                 return {"action": "OPEN_MARKET", "side": direction, "lot": lot,
-                        "sl": nums[1], "tp": nums[2], "tp_points": 10, "sl_points": 10}, None
+                        "sl": nums[1], "tp": nums[2], "tp_distance": 10.0, "sl_distance": 10.0}, None
             return {"action": "OPEN_MARKET", "side": direction, "lot": lot,
-                    "tp_points": 10, "sl_points": 10}, None
+                    "tp_distance": 10.0, "sl_distance": 10.0}, None
         if len(nums) >= 3:
             lot, stop, target = nums[:3]
             return {"action": "OPEN_MARKET", "side": direction, "lot": lot,
-                    "sl": stop, "tp": target, "tp_points": 10, "sl_points": 10}, None
+                    "sl": stop, "tp": target, "tp_distance": 10.0, "sl_distance": 10.0}, None
         return None, "الصيغة: شراء مباشر [اللوت] أو شراء [اللوت] [SL] [TP]."
 
     if "دخول مباشر" in raw or "مباشر" in raw:
         direction = "BUY" if ("شراء" in raw or "buy" in low) else "SELL"
         lot = nums[0] if nums else 0.01
         return {"action": "OPEN_MARKET", "side": direction, "lot": lot,
-                "tp_points": 10, "sl_points": 10}, None
+                "tp_distance": 10.0, "sl_distance": 10.0}, None
 
     return None, "الأمر غير معروف. راجع /help أو أرسل أمراً بصيغة شراء/بيع واضحة."
 
