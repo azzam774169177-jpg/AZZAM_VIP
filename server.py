@@ -64,6 +64,10 @@ def init_db():
             day_key TEXT PRIMARY KEY,
             sent_at INTEGER NOT NULL
         )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS weekly_reports (
+            week_key TEXT PRIMARY KEY,
+            sent_at INTEGER NOT NULL
+        )""")
         con.commit()
 
 
@@ -124,6 +128,8 @@ def parse_command(text):
         "/account": {"action": "ACCOUNT"},
         "/balance": {"action": "ACCOUNT"},
         "/report": {"action": "REPORT"},
+        "/points": {"action": "POINTS"},
+        "/totalpoints": {"action": "POINTS"},
         "/closeall": {"action": "CLOSE_ALL"},
         "/close_buy": {"action": "CLOSE_SIDE", "side": "BUY"},
         "/close_sell": {"action": "CLOSE_SIDE", "side": "SELL"},
@@ -177,6 +183,9 @@ def parse_command(text):
             payload.update({"tp1": values["tp1"], "tp2": values["tp2"], "tp3": values["tp3"]})
         return payload, None
 
+    if "إجمالي النقاط" in raw or "مجموع النقاط" in raw or "النقاط المحققة" in raw:
+        return {"action": "POINTS"}, None
+
     # Closing and account controls.
     if "حالة" in raw or "الصفقات المفتوحة" in raw:
         return {"action": "STATUS"}, None
@@ -216,7 +225,8 @@ def parse_command(text):
         return {"action": "MODIFY_TP", "ticket": int(nums[0]) if len(nums) > 1 else 0,
                 "price": nums[-1]}, None
 
-    if "إلغاء جميع المعلقات" in raw or "إلغاء كل المعلقات" in raw:
+    if ("إلغاء جميع المعلقات" in raw or "إلغاء كل المعلقات" in raw
+            or "إلغاء جميع الأوامر المعلقة" in raw or "إلغاء كل الأوامر المعلقة" in raw):
         return {"action": "CANCEL_PENDING_ALL"}, None
     if "إلغاء المعلق" in raw or "حذف المعلق" in raw:
         return {"action": "CANCEL_PENDING", "ticket": int(nums[0]) if nums else 0}, None
@@ -296,6 +306,9 @@ def handle_update(update):
         return
 
     payload, error = parse_command(text_in)
+    if not error and payload and payload.get("action") == "POINTS":
+        send_telegram(chat_id, realized_points_message())
+        return
     if error:
         send_telegram(chat_id, error)
         return
@@ -521,6 +534,25 @@ def send_daily_report(day_key):
         message += "\nلا توجد صفقات مغلقة مسجلة اليوم."
     if not send_telegram(ALLOWED_CHAT, message):
         app.logger.error("Daily report send failed for %s", day_key)
+
+
+def realized_points_message():
+    with db() as con:
+        row = con.execute(
+            """SELECT COUNT(*) AS trades, COALESCE(SUM(points),0) AS points,
+                      COALESCE(SUM(profit),0) AS profit,
+                      SUM(CASE WHEN profit>0 THEN 1 ELSE 0 END) AS wins,
+                      SUM(CASE WHEN profit<0 THEN 1 ELSE 0 END) AS losses
+               FROM closed_trades"""
+        ).fetchone()
+    return (
+        "📊 إجمالي النقاط المحققة — AZZAM_VIP\\n"
+        f"📈 صافي النقاط: {row['points']:+.1f}\\n"
+        f"💰 صافي النتيجة: {row['profit']:+.2f}$\\n"
+        f"🔢 الصفقات المغلقة: {row['trades']}\\n"
+        f"✅ رابحة: {row['wins'] or 0} | ❌ خاسرة: {row['losses'] or 0}\\n"
+        "المجموع محسوب من الصفقات المغلقة المسجلة فقط."
+    )
 
 
 def daily_report_loop():
