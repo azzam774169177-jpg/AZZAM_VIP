@@ -114,24 +114,33 @@ def parse_command(text):
         values = {}
         for key, labels in {
             "entry": ("الدخول", "دخول"),
-            "tp": ("هدفك", "الهدف", "هدف"),
-            "sl": ("استوبك", "الاستوب", "وقف الخسارة", "ستوب"),
+            "tp1": ("الهدف الأول", "هدف أول", "TP1"),
+            "tp2": ("الهدف الثاني", "هدف ثاني", "TP2"),
+            "tp3": ("الهدف الثالث", "هدف ثالث", "TP3"),
+            "tp": ("هدفك", "الهدف", "هدف", "TP"),
+            "sl": ("استوبك", "الاستوب", "وقف الخسارة", "ستوب", "SL"),
         }.items():
             for label in labels:
-                match = re.search(rf"{re.escape(label)}\\s*[:：]?\\s*(-?\\d+(?:[.,]\\d+)?)", raw)
+                match = re.search(rf"{re.escape(label)}\s*[:：]?\s*(-?\d+(?:[.,]\d+)?)", raw)
                 if match:
                     values[key] = float(match.group(1).replace(",", "."))
                     break
+        if "tp3" in values:
+            values["tp"] = values["tp3"]
         if not all(k in values for k in ("entry", "tp", "sl")):
-            return None, "الإشارة غير مكتملة. أرسل الدخول والهدف والاستوب بأرقام واضحة."
+            return None, "الإشارة غير مكتملة. أرسل الدخول والهدف النهائي والاستوب بأرقام واضحة."
         if values["entry"] <= 0 or values["tp"] <= 0 or values["sl"] <= 0:
             return None, "أسعار الإشارة يجب أن تكون أكبر من صفر."
         if direction == "BUY" and not (values["sl"] < values["entry"] < values["tp"]):
             return None, "إشارة الشراء غير صحيحة: يجب أن يكون الاستوب أقل من الدخول والهدف أعلى منه."
         if direction == "SELL" and not (values["tp"] < values["entry"] < values["sl"]):
             return None, "إشارة البيع غير صحيحة: يجب أن يكون الهدف أقل من الدخول والاستوب أعلى منه."
-        return {"action": "OPEN", "side": direction, "symbol": "XAUUSD",
-                "entry": values["entry"], "tp": values["tp"], "sl": values["sl"]}, None
+        payload = {"action": "OPEN", "side": direction, "symbol": "XAUUSD",
+                   "entry": values["entry"], "tp": values["tp"], "sl": values["sl"]}
+        if "tp1" in values: payload["tp1"] = values["tp1"]
+        if "tp2" in values: payload["tp2"] = values["tp2"]
+        if "tp3" in values: payload["tp3"] = values["tp3"]
+        return payload, None
 
     side = parts[0].upper() if parts else ""
     if side in ("BUY", "SELL", "شراء", "بيع"):
