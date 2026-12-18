@@ -11,7 +11,7 @@ CTrade trade;
 
 input string BridgeBaseURL       = "https://azzam-vip.onrender.com";
 input string BridgeToken         = "";
-input long   AllowedLogin        = 28913565;
+input long   AllowedLogin        = 28913842;
 input string AllowedServer       = "Weltrade-Real";
 input string TradeSymbol         = "XAUUSD";
 input double FixedLot            = 0.01;
@@ -102,13 +102,14 @@ void ReportClosedDeal(const ulong deal)
    if(!HttpRequest("POST","/bridge/trade-closed",payload,response,code))
       Print("AZZAM_VIP: trade-close report failed. HTTP=",code," response=",response);
 }
-void SetStagedTargets(const ulong positionId,const double target1,const double target2)
+void SetStagedTargets(const ulong positionId,const double target1,const double target2,const double target3)
 {
-   if(positionId==0 || target1<=0 || target2<=0) return;
+   if(positionId==0 || target1<=0 || target2<=0 || target3<=0) return;
    string suffix=IntegerToString((long)positionId);
    GlobalVariableSet("AZV_MANAGED_"+suffix,1.0);
    GlobalVariableSet("AZV_TP1_"+suffix,target1);
    GlobalVariableSet("AZV_TP2_"+suffix,target2);
+   GlobalVariableSet("AZV_TP3_"+suffix,target3);
    GlobalVariableSet("AZV_STAGE_"+suffix,0.0);
 }
 void OnTradeTransaction(const MqlTradeTransaction &trans,
@@ -133,11 +134,13 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
          string orderSuffix=IntegerToString((long)orderId);
          string key1="AZV_PENDING_TP1_"+orderSuffix;
          string key2="AZV_PENDING_TP2_"+orderSuffix;
-         if(GlobalVariableCheck(key1) && GlobalVariableCheck(key2))
+         string key3="AZV_PENDING_TP3_"+orderSuffix;
+         if(GlobalVariableCheck(key1) && GlobalVariableCheck(key2) && GlobalVariableCheck(key3))
          {
-            SetStagedTargets(positionId,GlobalVariableGet(key1),GlobalVariableGet(key2));
+            SetStagedTargets(positionId,GlobalVariableGet(key1),GlobalVariableGet(key2),GlobalVariableGet(key3));
             GlobalVariableDel(key1);
             GlobalVariableDel(key2);
+            GlobalVariableDel(key3);
          }
       }
    }
@@ -260,8 +263,7 @@ string OpenSuccessMessage(const long tradeSequence)
    ulong positionTicket=OpenedPositionTicket();
    if(positionTicket==0)
       return "تم تنفيذ الصفقة، لكن تعذر قراءة رقم المركز المفتوح. راجع تبويب Trade في MT5.";
-   return "تم تفعيل الصفقة ✅\\n🆔: "+IntegerToString(tradeSequence)+
-          "\\nرقم مركز MT5: "+IntegerToString((long)positionTicket);
+   return "تم تفعيل الصفقة بنجاح ✅\\n🆔: "+IntegerToString(tradeSequence);
 }
 string EscapeJson(string value)
 {
@@ -375,7 +377,7 @@ bool OpenMarket(const string side,double lots,double tpPoints=10,double slPoints
    return false;
 }
 bool OpenAtEntry(const string side,double lots,double entry,double sl,double tp,
-                 const double tp1=0,const double tp2=0)
+                 const double tp1=0,const double tp2=0,const double tp3=0)
 {
    lots=NormalizeVolume(lots);
    if(lots<=0 || entry<=0 || sl<=0 || tp<=0) return false;
@@ -394,7 +396,7 @@ bool OpenAtEntry(const string side,double lots,double entry,double sl,double tp,
    else if(side=="SELL" && entry>bid) ok=trade.SellLimit(lots,entry,TradeSymbol,sl,tp,ORDER_TIME_GTC,0,"AZZAM_VIP");
    else if(side=="SELL") ok=trade.SellStop(lots,entry,TradeSymbol,sl,tp,ORDER_TIME_GTC,0,"AZZAM_VIP");
 
-   if(ok && tp1>0 && tp2>0)
+   if(ok && tp1>0 && tp2>0 && tp3>0)
    {
       if(trade.ResultDeal()>0)
       {
@@ -402,7 +404,7 @@ bool OpenAtEntry(const string side,double lots,double entry,double sl,double tp,
          if(positionTicket>0 && PositionSelectByTicket(positionTicket))
          {
             ulong positionId=(ulong)PositionGetInteger(POSITION_IDENTIFIER);
-            SetStagedTargets(positionId,tp1,tp2);
+            SetStagedTargets(positionId,tp1,tp2,tp3);
          }
       }
       else
@@ -413,6 +415,7 @@ bool OpenAtEntry(const string side,double lots,double entry,double sl,double tp,
             string suffix=IntegerToString((long)orderTicket);
             GlobalVariableSet("AZV_PENDING_TP1_"+suffix,tp1);
             GlobalVariableSet("AZV_PENDING_TP2_"+suffix,tp2);
+            GlobalVariableSet("AZV_PENDING_TP3_"+suffix,tp3);
          }
       }
    }
@@ -439,6 +442,7 @@ void ManageStagedProfit()
 
       double tp1=GlobalVariableGet("AZV_TP1_"+suffix);
       double tp2=GlobalVariableGet("AZV_TP2_"+suffix);
+      double tp3=GlobalVariableGet("AZV_TP3_"+suffix);
       double distance=MathAbs(finalTP-entry);
       if(tp1<=0) tp1=(type==POSITION_TYPE_BUY)?entry+distance/3.0:entry-distance/3.0;
       if(tp2<=0) tp2=(type==POSITION_TYPE_BUY)?entry+distance*2.0/3.0:entry-distance*2.0/3.0;
@@ -446,8 +450,18 @@ void ManageStagedProfit()
       double current=(type==POSITION_TYPE_BUY)?SymbolInfoDouble(TradeSymbol,SYMBOL_BID):SymbolInfoDouble(TradeSymbol,SYMBOL_ASK);
       bool hit1=(type==POSITION_TYPE_BUY)?current>=tp1:current<=tp1;
       bool hit2=(type==POSITION_TYPE_BUY)?current>=tp2:current<=tp2;
+      bool hit3=(type==POSITION_TYPE_BUY)?current>=tp3:current<=tp3;
 
-      if(hit2 && stage<2)
+      if(hit3 && stage<3)
+      {
+         double protectedSL=NormalizePrice(tp2);
+         if(trade.PositionModify(ticket,protectedSL,0.0))
+         {
+            GlobalVariableSet(stageKey,3);
+            Print("AZZAM_VIP: TP3 reached; stop moved to TP2 and final TP removed for position ",ticket);
+         }
+      }
+      else if(hit2 && stage<2)
       {
          if(ChangeStop(ticket,tp1))
          {
@@ -500,7 +514,8 @@ void ProcessCommand(const string json,const long commandId)
       if(!EnableLiveTrading) { SendResult(commandId,"❌ التداول الحقيقي غير مفعّل؛ لم يتم إرسال الصفقة."); return; }
       if(action=="PENDING_BUY") side="BUY";
       if(action=="PENDING_SELL") side="SELL";
-      ok=OpenAtEntry(side,lots,entry,sl,tp,tp1,tp2);
+      double tp3=JsonNumber(json,"tp3",0);
+      ok=OpenAtEntry(side,lots,entry,sl,tp,tp1,tp2,tp3);
       if(ok && trade.ResultDeal()==0 && trade.ResultOrder()>0 && tradeSequence>0)
       {
          string sequenceKey="AZV_PENDING_SEQ_"+IntegerToString((long)trade.ResultOrder());
