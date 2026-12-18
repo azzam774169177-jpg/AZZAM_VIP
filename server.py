@@ -259,17 +259,21 @@ def parse_command(text):
         return {"action": "RESUME"}, None
     if "إغلاق جميع" in raw or "إغلاق الكل" in raw:
         return {"action": "CLOSE_ALL"}, None
-    if "إغلاق شراء" in raw:
+    if "إغلاق شراء" in raw or "إغلاق صفقات الشراء" in raw or "إغلاق جميع صفقات الشراء" in raw:
         return {"action": "CLOSE_SIDE", "side": "BUY"}, None
-    if "إغلاق بيع" in raw:
+    if "إغلاق بيع" in raw or "إغلاق صفقات البيع" in raw or "إغلاق جميع صفقات البيع" in raw:
         return {"action": "CLOSE_SIDE", "side": "SELL"}, None
     if "إغلاق صفقة" in raw or "إغلاق تذكرة" in raw or "close ticket" in low:
         if not nums:
             return None, "أرسل رقم تذكرة الصفقة بعد أمر الإغلاق."
         return {"action": "CLOSE_TICKET", "ticket": int(nums[0])}, None
 
-    if "تأمين الدخول" in raw or "نقل الاستوب للتعادل" in raw or "حماية جميع" in raw:
+    if "تأمين جميع الصفقات" in raw or "حماية جميع" in raw or "تأمين الدخول" in raw or "نقل الاستوب للتعادل" in raw:
         return {"action": "PROTECT_ALL"}, None
+    if "تأمين الصفقة" in raw:
+        if not nums:
+            return None, "أرسل رقم الصفقة المطلوب تأمينها."
+        return {"action": "PROTECT_ALL", "ticket": int(nums[0])}, None
     if "نقل الاستوب" in raw or "تحريك الاستوب" in raw or "move stop" in low:
         ticket = int(nums[0]) if len(nums) > 1 else 0
         price = nums[-1] if nums else 0
