@@ -615,7 +615,7 @@ def bridge_trade_closed():
         message = (
             f"{icon} تم إغلاق الصفقة — {outcome}\n"
             f"{serial_text}"
-            f"📈 النقاط: {points:+.1f}\n"
+            f"📈 النقاط: {points / 1000:+.0f}\n"
             f"💰 النتيجة: {profit:+.2f}$"
         )
         send_telegram(ALLOWED_CHAT, message)
