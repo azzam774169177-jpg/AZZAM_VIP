@@ -638,28 +638,22 @@ def send_daily_report(day_key):
                     (day_key, int(time.time())))
         con.commit()
 
-    total = len(rows)
-    buys = sum(1 for r in rows if r["side"] == "BUY")
-    sells = total - buys
-    wins = sum(1 for r in rows if r["profit"] > 0)
-    losses = sum(1 for r in rows if r["profit"] < 0)
-    net = sum(r["profit"] for r in rows)
-    points = sum(r["points"] for r in rows)
-    best = max(rows, key=lambda r: r["profit"]) if rows else None
-    worst = min(rows, key=lambda r: r["profit"]) if rows else None
+    positive_points = sum(max(0.0, float(r["points"])) for r in rows) / 1000
+    negative_points = sum(abs(min(0.0, float(r["points"]))) for r in rows) / 1000
+    net_points = positive_points - negative_points
+    weekday_names = ["الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد"]
+    report_date = datetime.strptime(day_key, "%Y-%m-%d")
+    weekday = weekday_names[report_date.weekday()]
+    formatted_date = report_date.strftime("%Y/%m/%d")
     message = (
-        f"📒 الجرد اليومي AZZAM_VIP\n📅 التاريخ: {day_key} (توقيت السعودية)\n"
-        f"📌 إجمالي عمليات الإغلاق: {total}\n🟢 الشراء: {buys} | 🔴 البيع: {sells}\n"
-        f"✅ الرابحة: {wins} | ❌ الخاسرة: {losses}\n"
-        f"📈 صافي النقاط: {points:+.1f}\n💰 صافي النتيجة: {net:+.2f}$"
+        "👑 آًسًــــــطوُرة«♕»آلَمِــــجَآلَ\\n\\n"
+        f"📊 جرد نتائج اليوم {weekday}\\n\\n"
+        f"📅 {formatted_date}\\n\\n"
+        f"🟢 {positive_points:.0f} نقطة ربح\\n\\n"
+        f"🔴 {negative_points:.0f} نقطة خسارة\\n\\n"
+        f"🏆 صافي النتائج: {net_points:+.0f} نقطة\\n\\n"
+        "👑 أسطورة المجال… الالتزام قبل الأرباح."
     )
-    if best:
-        message += (
-            f"\n🏆 أفضل نتيجة: {best['profit']:+.2f}$ — 🆔 {best['position_ticket']}"
-            f"\n📉 أضعف نتيجة: {worst['profit']:+.2f}$ — 🆔 {worst['position_ticket']}"
-        )
-    if not total:
-        message += "\nلا توجد صفقات مغلقة مسجلة اليوم."
     if not send_telegram(ALLOWED_CHAT, message):
         app.logger.error("Daily report send failed for %s", day_key)
 
