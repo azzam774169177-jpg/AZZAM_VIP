@@ -495,7 +495,7 @@ void ProcessCommand(const string json,const long commandId)
    string action=UpperCase(JsonString(json,"action"));
    string side=UpperCase(JsonString(json,"side"));
    ulong ticket=(ulong)JsonLong(json,"ticket",0);
-   double lots=JsonNumber(json,"lot",FixedLot);
+   double lots=FixedLot; // AZZAM_VIP uses the configured fixed lot (0.01).
    double entry=JsonNumber(json,"entry",0);
    double sl=JsonNumber(json,"sl",0);
    double tp=JsonNumber(json,"tp",0);
