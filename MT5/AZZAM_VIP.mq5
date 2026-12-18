@@ -51,8 +51,6 @@ string DealReasonCode(const long reason)
 void ReportClosedDeal(const ulong deal)
 {
    if(!HistoryDealSelect(deal)) return;
-   if(HistoryDealGetString(deal,DEAL_SYMBOL)!=TradeSymbol ||
-      HistoryDealGetInteger(deal,DEAL_MAGIC)!=MagicNumber) return;
    long entryType=HistoryDealGetInteger(deal,DEAL_ENTRY);
    if(entryType!=DEAL_ENTRY_OUT && entryType!=DEAL_ENTRY_OUT_BY && entryType!=DEAL_ENTRY_INOUT) return;
 
@@ -64,8 +62,6 @@ void ReportClosedDeal(const ulong deal)
    {
       ulong item=HistoryDealGetTicket(i);
       if(item==0 || HistoryDealGetInteger(item,DEAL_ENTRY)!=DEAL_ENTRY_IN) continue;
-      if(HistoryDealGetString(item,DEAL_SYMBOL)!=TradeSymbol ||
-         HistoryDealGetInteger(item,DEAL_MAGIC)!=MagicNumber) continue;
       long dealType=HistoryDealGetInteger(item,DEAL_TYPE);
       if(dealType!=DEAL_TYPE_BUY && dealType!=DEAL_TYPE_SELL) continue;
       double vol=HistoryDealGetDouble(item,DEAL_VOLUME);
@@ -78,7 +74,9 @@ void ReportClosedDeal(const ulong deal)
    double entryPrice=weightedEntry/entryVolume;
    double closePrice=HistoryDealGetDouble(deal,DEAL_PRICE);
    double volume=HistoryDealGetDouble(deal,DEAL_VOLUME);
-   double point=SymbolInfoDouble(TradeSymbol,SYMBOL_POINT);
+   string dealSymbol=HistoryDealGetString(deal,DEAL_SYMBOL);
+   double point=SymbolInfoDouble(dealSymbol,SYMBOL_POINT);
+   int dealDigits=(int)SymbolInfoInteger(dealSymbol,SYMBOL_DIGITS);
    if(point<=0 || closePrice<=0) return;
    double points=(side=="BUY")?(closePrice-entryPrice)/point:(entryPrice-closePrice)/point;
    double profit=HistoryDealGetDouble(deal,DEAL_PROFIT)+
@@ -90,8 +88,8 @@ void ReportClosedDeal(const ulong deal)
    payload+="\"deal_ticket\":"+IntegerToString((long)deal)+",";
    payload+="\"position_ticket\":"+IntegerToString((long)positionId)+",";
    payload+="\"side\":\""+side+"\",";
-   payload+="\"entry_price\":"+DoubleToString(entryPrice,SymbolDigits())+",";
-   payload+="\"close_price\":"+DoubleToString(closePrice,SymbolDigits())+",";
+   payload+="\"entry_price\":"+DoubleToString(entryPrice,dealDigits)+",";
+   payload+="\"close_price\":"+DoubleToString(closePrice,dealDigits)+",";
    payload+="\"volume\":"+DoubleToString(volume,2)+",";
    payload+="\"profit\":"+DoubleToString(profit,2)+",";
    payload+="\"points\":"+DoubleToString(points,1)+",";
@@ -230,14 +228,12 @@ double NormalizeVolume(double volume)
 bool IsOurPosition(const ulong ticket)
 {
    if(!PositionSelectByTicket(ticket)) return false;
-   return PositionGetString(POSITION_SYMBOL)==TradeSymbol &&
-          PositionGetInteger(POSITION_MAGIC)==MagicNumber;
+   return true;
 }
 bool IsOurOrder(const ulong ticket)
 {
    if(!OrderSelect(ticket)) return false;
-   return OrderGetString(ORDER_SYMBOL)==TradeSymbol &&
-          OrderGetInteger(ORDER_MAGIC)==MagicNumber;
+   return true;
 }
 string LastTradeError()
 { return trade.ResultRetcodeDescription()+" ["+IntegerToString((int)trade.ResultRetcode())+"]"; }
@@ -326,10 +322,13 @@ bool ChangeStop(const ulong ticket,double newSL)
    double oldTP=PositionGetDouble(POSITION_TP);
    double oldSL=PositionGetDouble(POSITION_SL);
    long type=PositionGetInteger(POSITION_TYPE);
-   double bid=SymbolInfoDouble(TradeSymbol,SYMBOL_BID);
-   double ask=SymbolInfoDouble(TradeSymbol,SYMBOL_ASK);
-   double minGap=(double)SymbolInfoInteger(TradeSymbol,SYMBOL_TRADE_STOPS_LEVEL)*_Point;
-   newSL=NormalizePrice(newSL);
+   string symbol=PositionGetString(POSITION_SYMBOL);
+   double bid=SymbolInfoDouble(symbol,SYMBOL_BID);
+   double ask=SymbolInfoDouble(symbol,SYMBOL_ASK);
+   double point=SymbolInfoDouble(symbol,SYMBOL_POINT);
+   int digits=(int)SymbolInfoInteger(symbol,SYMBOL_DIGITS);
+   double minGap=(double)SymbolInfoInteger(symbol,SYMBOL_TRADE_STOPS_LEVEL)*point;
+   newSL=NormalizeDouble(newSL,digits);
    if(type==POSITION_TYPE_BUY)
    {
       if(newSL>=bid-minGap || (oldSL>0 && newSL<oldSL)) return false;
@@ -345,9 +344,11 @@ bool ChangeTarget(const ulong ticket,double newTP)
    if(!IsOurPosition(ticket) || newTP<=0) return false;
    double oldSL=PositionGetDouble(POSITION_SL);
    long type=PositionGetInteger(POSITION_TYPE);
-   double bid=SymbolInfoDouble(TradeSymbol,SYMBOL_BID);
-   double ask=SymbolInfoDouble(TradeSymbol,SYMBOL_ASK);
-   newTP=NormalizePrice(newTP);
+   string symbol=PositionGetString(POSITION_SYMBOL);
+   double bid=SymbolInfoDouble(symbol,SYMBOL_BID);
+   double ask=SymbolInfoDouble(symbol,SYMBOL_ASK);
+   int digits=(int)SymbolInfoInteger(symbol,SYMBOL_DIGITS);
+   newTP=NormalizeDouble(newTP,digits);
    if((type==POSITION_TYPE_BUY && newTP<=ask) || (type==POSITION_TYPE_SELL && newTP>=bid)) return false;
    return trade.PositionModify(ticket,oldSL,newTP);
 }
@@ -447,14 +448,15 @@ void ManageStagedProfit()
       if(tp1<=0) tp1=(type==POSITION_TYPE_BUY)?entry+distance/3.0:entry-distance/3.0;
       if(tp2<=0) tp2=(type==POSITION_TYPE_BUY)?entry+distance*2.0/3.0:entry-distance*2.0/3.0;
 
-      double current=(type==POSITION_TYPE_BUY)?SymbolInfoDouble(TradeSymbol,SYMBOL_BID):SymbolInfoDouble(TradeSymbol,SYMBOL_ASK);
+      string symbol=PositionGetString(POSITION_SYMBOL);
+      double current=(type==POSITION_TYPE_BUY)?SymbolInfoDouble(symbol,SYMBOL_BID):SymbolInfoDouble(symbol,SYMBOL_ASK);
       bool hit1=(type==POSITION_TYPE_BUY)?current>=tp1:current<=tp1;
       bool hit2=(type==POSITION_TYPE_BUY)?current>=tp2:current<=tp2;
       bool hit3=(type==POSITION_TYPE_BUY)?current>=tp3:current<=tp3;
 
       if(hit3 && stage<3)
       {
-         double protectedSL=NormalizePrice(tp2);
+         double protectedSL=NormalizeDouble(tp2,(int)SymbolInfoInteger(symbol,SYMBOL_DIGITS));
          if(trade.PositionModify(ticket,protectedSL,0.0))
          {
             GlobalVariableSet(stageKey,3);
