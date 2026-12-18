@@ -217,6 +217,29 @@ def parse_command(text):
     if "إجمالي النقاط" in raw or "مجموع النقاط" in raw or "النقاط المحققة" in raw:
         return {"action": "POINTS"}, None
 
+    # Direct exit and profit-lock commands.
+    if "خروج مباشر" in raw:
+        if nums:
+            return {"action": "CLOSE_TICKET", "ticket": int(nums[0])}, None
+        return {"action": "CLOSE_ALL"}, None
+
+    if "حجز أرباح" in raw or "حجز الربح" in raw:
+        if not nums:
+            return None, "أرسل مستوى السعر لحجز الأرباح."
+        specific = "للصفقة" in raw and len(nums) >= 2
+        return {"action": "MODIFY_SL",
+                "ticket": int(nums[0]) if specific else 0,
+                "price": nums[-1]}, None
+
+    if "استوب جميع الصفقات" in raw or "الاستوب لجميع الصفقات" in raw:
+        if not nums:
+            return None, "أرسل سعر الاستوب المطلوب."
+        return {"action": "MODIFY_SL", "ticket": 0, "price": nums[-1]}, None
+    if "هدف جميع الصفقات" in raw or "الهدف لجميع الصفقات" in raw:
+        if not nums:
+            return None, "أرسل سعر الهدف المطلوب."
+        return {"action": "MODIFY_TP", "ticket": 0, "price": nums[-1]}, None
+
     # Closing and account controls.
     if "حالة" in raw or "الصفقات المفتوحة" in raw:
         return {"action": "STATUS"}, None
@@ -344,7 +367,12 @@ def handle_update(update):
         send_telegram(chat_id, realized_points_message())
         return
     if error:
-        send_telegram(chat_id, error)
+        command_words = ("شراء", "بيع", "صفقة", "معلق", "استوب", "الاستوب",
+                         "هدف", "الهدف", "حجز", "تأمين", "خروج", "إغلاق",
+                         "إلغاء", "حالة", "رصيد", "الحساب", "تقرير",
+                         "النتائج المحققة الآن", "إيقاف الناسخ", "استئناف الناسخ")
+        if any(word in text_in for word in command_words):
+            send_telegram(chat_id, error)
         return
     command_id = enqueue(chat_id, payload)
     send_telegram(chat_id, f"تم استلام الأمر #{command_id}، بانتظار تأكيد منصة MT5.")
