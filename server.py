@@ -72,6 +72,11 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             created_at INTEGER NOT NULL
         )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS trade_sequence_positions (
+            trade_seq INTEGER PRIMARY KEY,
+            position_ticket TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        )""")
         con.commit()
 
 
@@ -110,6 +115,19 @@ def enqueue(chat_id, payload):
             ).lastrowid
             payload = dict(payload)
             payload["trade_seq"] = int(sequence)
+        elif payload.get("action") in {"CLOSE_TICKET", "MODIFY_SL", "MODIFY_TP", "MOVE_STOP"}:
+            sequence = int(payload.get("ticket", 0) or 0)
+            if sequence > 0:
+                mapped = con.execute(
+                    "SELECT position_ticket FROM trade_sequence_positions WHERE trade_seq=?",
+                    (sequence,)
+                ).fetchone()
+                if mapped:
+                    payload = dict(payload)
+                    payload["ticket"] = int(mapped["position_ticket"])
+                else:
+                    payload = dict(payload)
+                    payload["ticket"] = -1
         cur = con.execute(
             "INSERT INTO commands(chat_id,payload,created_at) VALUES(?,?,?)",
             (str(chat_id), json.dumps(payload, ensure_ascii=False), int(time.time())))
@@ -458,6 +476,28 @@ def bridge_result():
     return jsonify(ok=True)
 
 
+@app.post("/bridge/trade-opened")
+@bridge_auth
+def bridge_trade_opened():
+    data = request.get_json(silent=True) or {}
+    try:
+        sequence = int(data["trade_seq"])
+        position_ticket = int(data["position_ticket"])
+        if sequence <= 0 or position_ticket <= 0:
+            raise ValueError("invalid trade identifiers")
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return jsonify(ok=False, error="invalid_trade_fields"), 400
+    with db() as con:
+        con.execute(
+            """INSERT INTO trade_sequence_positions(trade_seq,position_ticket,updated_at)
+               VALUES(?,?,?) ON CONFLICT(trade_seq) DO UPDATE SET
+               position_ticket=excluded.position_ticket,updated_at=excluded.updated_at""",
+            (sequence, str(position_ticket), int(time.time()))
+        )
+        con.commit()
+    return jsonify(ok=True, trade_seq=sequence)
+
+
 @app.post("/bridge/trade-activated")
 @bridge_auth
 def bridge_trade_activated():
@@ -470,6 +510,14 @@ def bridge_trade_activated():
             raise ValueError("invalid activation identifiers")
     except (KeyError, TypeError, ValueError, OverflowError):
         return jsonify(ok=False, error="invalid_activation_fields"), 400
+    with db() as con:
+        con.execute(
+            """INSERT INTO trade_sequence_positions(trade_seq,position_ticket,updated_at)
+               VALUES(?,?,?) ON CONFLICT(trade_seq) DO UPDATE SET
+               position_ticket=excluded.position_ticket,updated_at=excluded.updated_at""",
+            (sequence, str(position_ticket), int(time.time()))
+        )
+        con.commit()
     message = (
         "تم تفعيل الصفقة بنجاح ✅\\n"
         f"🆔: {sequence}"
