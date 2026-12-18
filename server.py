@@ -557,7 +557,7 @@ def bridge_trade_activated():
         )
         con.commit()
     message = (
-        "تم تفعيل الصفقة بنجاح ✅\\n"
+        "تم تفعيل الصفقة بنجاح ✅\n"
         f"🆔: {sequence}"
     )
     sent = send_telegram(ALLOWED_CHAT, message) if ALLOWED_CHAT else False
@@ -611,11 +611,11 @@ def bridge_trade_closed():
                 "SELECT trade_seq FROM trade_sequence_positions WHERE position_ticket=?",
                 (position_ticket,)
             ).fetchone()
-        serial_text = f"🆔 رقم الصفقة: {mapped['trade_seq']}\\n" if mapped else ""
+        serial_text = f"🆔 رقم الصفقة: {mapped['trade_seq']}\n" if mapped else ""
         message = (
-            f"{icon} تم إغلاق الصفقة — {outcome}\\n"
+            f"{icon} تم إغلاق الصفقة — {outcome}\n"
             f"{serial_text}"
-            f"📈 النقاط: {points:+.1f}\\n"
+            f"📈 النقاط: {points:+.1f}\n"
             f"💰 النتيجة: {profit:+.2f}$"
         )
         send_telegram(ALLOWED_CHAT, message)
@@ -679,13 +679,13 @@ def realized_results_now_message():
             (day_key,)
         ).fetchone()
     return (
-        "👑 آًسًــــــطوُرة«♕»آلَمِــــجَآلَ\\n\\n"
-        "📊 النتائج المحققة الآن\\n\\n"
-        f"🟢 إجمالي الأرباح: {row['gross_profit']:.2f}$\\n\\n"
-        f"🔴 إجمالي الخسائر: {abs(row['gross_loss']):.2f}$\\n\\n"
-        f"🏆 صافي النتائج: {row['net']:+.2f}$\\n\\n"
-        f"✅ الصفقات الرابحة: {row['wins']}\\n\\n"
-        f"❌ الصفقات الخاسرة: {row['losses']}\\n\\n"
+        "👑 آًسًــــــطوُرة«♕»آلَمِــــجَآلَ\n\n"
+        "📊 النتائج المحققة الآن\n\n"
+        f"🟢 إجمالي الأرباح: {row['gross_profit']:.2f}$\n\n"
+        f"🔴 إجمالي الخسائر: {abs(row['gross_loss']):.2f}$\n\n"
+        f"🏆 صافي النتائج: {row['net']:+.2f}$\n\n"
+        f"✅ الصفقات الرابحة: {row['wins']}\n\n"
+        f"❌ الصفقات الخاسرة: {row['losses']}\n\n"
         f"📌 إجمالي الصفقات: {row['trades']}"
     )
 
