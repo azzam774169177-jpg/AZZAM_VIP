@@ -613,7 +613,7 @@ def bridge_trade_closed():
             ).fetchone()
         serial_text = f"🆔 رقم الصفقة: {mapped['trade_seq']}\n" if mapped else ""
         message = (
-            f"{icon} تم إغلاق الصفقة — {outcome}\n"
+            f"{icon} تم تحقيق الهدف بنجاح ✅\n" if reason == "TP" else f"{icon} تم إغلاق الصفقة — {outcome}\n"
             f"{serial_text}"
             f"📈 النقاط: {points / 1000:+.0f}\n"
             f"💰 النتيجة: {profit:+.2f}$"
