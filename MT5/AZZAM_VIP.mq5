@@ -398,13 +398,15 @@ bool OpenAtEntry(const string side,double lots,double entry,double sl,double tp,
    double ask=SymbolInfoDouble(TradeSymbol,SYMBOL_ASK);
    double bid=SymbolInfoDouble(TradeSymbol,SYMBOL_BID);
    double tolerance=SymbolInfoDouble(TradeSymbol,SYMBOL_TRADE_TICK_SIZE)*2;
+   bool staged=(tp1>0 && tp2>0 && tp3>0);
+   double brokerTP=staged?0.0:tp;
    bool ok=false;
-   if(side=="BUY" && MathAbs(entry-ask)<=tolerance) ok=trade.Buy(lots,TradeSymbol,0,sl,tp,"AZZAM_VIP");
-   else if(side=="SELL" && MathAbs(entry-bid)<=tolerance) ok=trade.Sell(lots,TradeSymbol,0,sl,tp,"AZZAM_VIP");
-   else if(side=="BUY" && entry<ask) ok=trade.BuyLimit(lots,entry,TradeSymbol,sl,tp,ORDER_TIME_GTC,0,"AZZAM_VIP");
-   else if(side=="BUY") ok=trade.BuyStop(lots,entry,TradeSymbol,sl,tp,ORDER_TIME_GTC,0,"AZZAM_VIP");
-   else if(side=="SELL" && entry>bid) ok=trade.SellLimit(lots,entry,TradeSymbol,sl,tp,ORDER_TIME_GTC,0,"AZZAM_VIP");
-   else if(side=="SELL") ok=trade.SellStop(lots,entry,TradeSymbol,sl,tp,ORDER_TIME_GTC,0,"AZZAM_VIP");
+   if(side=="BUY" && MathAbs(entry-ask)<=tolerance) ok=trade.Buy(lots,TradeSymbol,0,sl,brokerTP,"AZZAM_VIP");
+   else if(side=="SELL" && MathAbs(entry-bid)<=tolerance) ok=trade.Sell(lots,TradeSymbol,0,sl,brokerTP,"AZZAM_VIP");
+   else if(side=="BUY" && entry<ask) ok=trade.BuyLimit(lots,entry,TradeSymbol,sl,brokerTP,ORDER_TIME_GTC,0,"AZZAM_VIP");
+   else if(side=="BUY") ok=trade.BuyStop(lots,entry,TradeSymbol,sl,brokerTP,ORDER_TIME_GTC,0,"AZZAM_VIP");
+   else if(side=="SELL" && entry>bid) ok=trade.SellLimit(lots,entry,TradeSymbol,sl,brokerTP,ORDER_TIME_GTC,0,"AZZAM_VIP");
+   else if(side=="SELL") ok=trade.SellStop(lots,entry,TradeSymbol,sl,brokerTP,ORDER_TIME_GTC,0,"AZZAM_VIP");
 
    if(ok && tp1>0 && tp2>0 && tp3>0)
    {
@@ -440,8 +442,7 @@ void ManageStagedProfit()
       if(!IsOurPosition(ticket)) continue;
       long type=PositionGetInteger(POSITION_TYPE);
       double entry=PositionGetDouble(POSITION_PRICE_OPEN);
-      double finalTP=PositionGetDouble(POSITION_TP);
-      if(entry<=0 || finalTP<=0) continue;
+      if(entry<=0) continue;
 
       string suffix=IntegerToString((long)PositionGetInteger(POSITION_IDENTIFIER));
       // Only explicitly tagged three-target signals may move their stop automatically.
@@ -453,9 +454,7 @@ void ManageStagedProfit()
       double tp1=GlobalVariableGet("AZV_TP1_"+suffix);
       double tp2=GlobalVariableGet("AZV_TP2_"+suffix);
       double tp3=GlobalVariableGet("AZV_TP3_"+suffix);
-      double distance=MathAbs(finalTP-entry);
-      if(tp1<=0) tp1=(type==POSITION_TYPE_BUY)?entry+distance/3.0:entry-distance/3.0;
-      if(tp2<=0) tp2=(type==POSITION_TYPE_BUY)?entry+distance*2.0/3.0:entry-distance*2.0/3.0;
+      if(tp1<=0 || tp2<=0 || tp3<=0) continue;
 
       string symbol=PositionGetString(POSITION_SYMBOL);
       double current=(type==POSITION_TYPE_BUY)?SymbolInfoDouble(symbol,SYMBOL_BID):SymbolInfoDouble(symbol,SYMBOL_ASK);
