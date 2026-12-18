@@ -233,7 +233,8 @@ bool IsOurPosition(const ulong ticket)
 bool IsOurOrder(const ulong ticket)
 {
    if(!OrderSelect(ticket)) return false;
-   return true;
+   return OrderGetString(ORDER_SYMBOL)==TradeSymbol &&
+          OrderGetInteger(ORDER_MAGIC)==MagicNumber;
 }
 string LastTradeError()
 { return trade.ResultRetcodeDescription()+" ["+IntegerToString((int)trade.ResultRetcode())+"]"; }
@@ -274,6 +275,14 @@ void SendResult(const long commandId,const string message)
    string payload="{\"id\":"+IntegerToString(commandId)+",\"result\":{\"message\":\""+EscapeJson(message)+"\"}}";
    string response; int code=0;
    HttpRequest("POST","/bridge/result",payload,response,code);
+}
+void ReportOpenedTrade(const long tradeSequence,const ulong positionTicket)
+{
+   if(tradeSequence<=0 || positionTicket==0) return;
+   string payload=StringFormat("{\"trade_seq\":%I64d,\"position_ticket\":%I64u}",tradeSequence,positionTicket);
+   string response; int code=0;
+   if(!HttpRequest("POST","/bridge/trade-opened",payload,response,code))
+      Print("AZZAM_VIP: opened trade mapping failed. HTTP=",code);
 }
 void ReportPendingActivation(const long tradeSequence,const ulong orderTicket,const ulong positionTicket)
 {
@@ -507,6 +516,7 @@ void ProcessCommand(const string json,const long commandId)
       if(g_paused) { SendResult(commandId,"⏸ الناسخ متوقف؛ لم يتم فتح صفقة جديدة."); return; }
       if(!EnableLiveTrading) { SendResult(commandId,"❌ التداول الحقيقي غير مفعّل؛ لم يتم فتح صفقة."); return; }
       ok=OpenMarket(side,lots,JsonNumber(json,"tp_points",10),JsonNumber(json,"sl_points",10),sl,tp,JsonNumber(json,"tp_distance",0),JsonNumber(json,"sl_distance",0));
+      if(ok && tradeSequence>0) ReportOpenedTrade(tradeSequence,OpenedPositionTicket());
       message=ok?OpenSuccessMessage(tradeSequence):
                  "❌ فشل فتح الصفقة: "+LastTradeError();
    }
@@ -523,6 +533,7 @@ void ProcessCommand(const string json,const long commandId)
          string sequenceKey="AZV_PENDING_SEQ_"+IntegerToString((long)trade.ResultOrder());
          GlobalVariableSet(sequenceKey,(double)tradeSequence);
       }
+      if(ok && trade.ResultDeal()>0 && tradeSequence>0) ReportOpenedTrade(tradeSequence,OpenedPositionTicket());
       message=ok?(trade.ResultDeal()>0?OpenSuccessMessage(tradeSequence):"تم قبول الأمر المعلق بنجاح ✅\\n🆔: "+IntegerToString(tradeSequence)):
                  "❌ فشل إرسال الصفقة: "+LastTradeError();
    }
