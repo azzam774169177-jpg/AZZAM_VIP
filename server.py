@@ -223,7 +223,7 @@ def parse_command(text):
             return {"action": "CLOSE_TICKET", "ticket": int(nums[0])}, None
         return {"action": "CLOSE_ALL"}, None
 
-    if "حجز أرباح" in raw or "حجز الربح" in raw:
+    if "حجز أرباح" in raw or "حجز ارباح" in raw or "حجز الربح" in raw:
         if not nums:
             return None, "أرسل مستوى السعر لحجز الأرباح."
         specific = "للصفقة" in raw and len(nums) >= 2
@@ -596,10 +596,16 @@ def bridge_trade_closed():
     if inserted and ALLOWED_CHAT:
         icon = "🟢" if profit >= 0 else "🔴"
         outcome = "هدف" if reason == "TP" else ("استوب" if reason == "SL" else "إغلاق")
+        with db() as con:
+            mapped = con.execute(
+                "SELECT trade_seq FROM trade_sequence_positions WHERE position_ticket=?",
+                (position_ticket,)
+            ).fetchone()
+        serial_text = f"🆔 رقم الصفقة: {mapped['trade_seq']}\\n" if mapped else ""
         message = (
-            f"{icon} تم إغلاق الصفقة — {outcome}\n"
-            f"🆔 رقم الصفقة: {position_ticket}\n"
-            f"📈 النقاط: {points:+.1f}\n"
+            f"{icon} تم إغلاق الصفقة — {outcome}\\n"
+            f"{serial_text}"
+            f"📈 النقاط: {points:+.1f}\\n"
             f"💰 النتيجة: {profit:+.2f}$"
         )
         send_telegram(ALLOWED_CHAT, message)
