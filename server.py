@@ -193,6 +193,9 @@ def parse_command(text):
             payload.update({"tp1": values["tp1"], "tp2": values["tp2"], "tp3": values["tp3"]})
         return payload, None
 
+    if "النتائج المحققة الآن" in raw:
+        return {"action": "RESULTS_NOW"}, None
+
     if "إجمالي النقاط" in raw or "مجموع النقاط" in raw or "النقاط المحققة" in raw:
         return {"action": "POINTS"}, None
 
@@ -316,6 +319,9 @@ def handle_update(update):
         return
 
     payload, error = parse_command(text_in)
+    if not error and payload and payload.get("action") == "RESULTS_NOW":
+        send_telegram(chat_id, realized_results_now_message())
+        return
     if not error and payload and payload.get("action") == "POINTS":
         send_telegram(chat_id, realized_points_message())
         return
@@ -465,9 +471,8 @@ def bridge_trade_activated():
     except (KeyError, TypeError, ValueError, OverflowError):
         return jsonify(ok=False, error="invalid_activation_fields"), 400
     message = (
-        "تم تفعيل الصفقة ✅\\n"
-        f"🆔: {sequence}\\n"
-        f"رقم مركز MT5: {position_ticket}"
+        "تم تفعيل الصفقة بنجاح ✅\\n"
+        f"🆔: {sequence}"
     )
     sent = send_telegram(ALLOWED_CHAT, message) if ALLOWED_CHAT else False
     return jsonify(ok=True, sent=sent, trade_seq=sequence, order_ticket=order_ticket)
@@ -566,6 +571,31 @@ def send_daily_report(day_key):
     if not send_telegram(ALLOWED_CHAT, message):
         app.logger.error("Daily report send failed for %s", day_key)
 
+
+def realized_results_now_message():
+    tz = timezone(timedelta(hours=3))
+    day_key = datetime.now(tz).date().isoformat()
+    with db() as con:
+        row = con.execute(
+            """SELECT COUNT(*) AS trades,
+                      COALESCE(SUM(CASE WHEN profit>0 THEN profit ELSE 0 END),0) AS gross_profit,
+                      COALESCE(SUM(CASE WHEN profit<0 THEN profit ELSE 0 END),0) AS gross_loss,
+                      COALESCE(SUM(profit),0) AS net,
+                      COALESCE(SUM(CASE WHEN profit>0 THEN 1 ELSE 0 END),0) AS wins,
+                      COALESCE(SUM(CASE WHEN profit<0 THEN 1 ELSE 0 END),0) AS losses
+               FROM closed_trades WHERE day_key=?""",
+            (day_key,)
+        ).fetchone()
+    return (
+        "👑 آًسًــــــطوُرة«♕»آلَمِــــجَآلَ\\n\\n"
+        "📊 النتائج المحققة الآن\\n\\n"
+        f"🟢 إجمالي الأرباح: {row['gross_profit']:.2f}$\\n\\n"
+        f"🔴 إجمالي الخسائر: {abs(row['gross_loss']):.2f}$\\n\\n"
+        f"🏆 صافي النتائج: {row['net']:+.2f}$\\n\\n"
+        f"✅ الصفقات الرابحة: {row['wins']}\\n\\n"
+        f"❌ الصفقات الخاسرة: {row['losses']}\\n\\n"
+        f"📌 إجمالي الصفقات: {row['trades']}"
+    )
 
 def realized_points_message():
     with db() as con:
