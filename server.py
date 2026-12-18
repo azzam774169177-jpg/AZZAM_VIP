@@ -77,6 +77,11 @@ def init_db():
             position_ticket TEXT NOT NULL,
             updated_at INTEGER NOT NULL
         )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS trade_serial_counter (
+            id INTEGER PRIMARY KEY CHECK(id=1),
+            next_seq INTEGER NOT NULL
+        )""")
+        con.execute("INSERT OR IGNORE INTO trade_serial_counter(id,next_seq) VALUES(1,0)")
         con.commit()
 
 
@@ -110,9 +115,10 @@ def send_telegram(chat_id, text):
 def enqueue(chat_id, payload):
     with db() as con:
         if payload.get("action") in {"OPEN", "OPEN_MARKET", "PENDING_BUY", "PENDING_SELL"}:
+            con.execute("UPDATE trade_serial_counter SET next_seq=next_seq+1 WHERE id=1")
             sequence = con.execute(
-                "INSERT INTO trade_sequences(created_at) VALUES(?)", (int(time.time()),)
-            ).lastrowid
+                "SELECT next_seq FROM trade_serial_counter WHERE id=1"
+            ).fetchone()["next_seq"]
             payload = dict(payload)
             payload["trade_seq"] = int(sequence)
         elif payload.get("action") in {"CLOSE_TICKET", "MODIFY_SL", "MODIFY_TP", "MOVE_STOP"}:
