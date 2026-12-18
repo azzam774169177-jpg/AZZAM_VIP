@@ -121,7 +121,7 @@ def enqueue(chat_id, payload):
             ).fetchone()["next_seq"]
             payload = dict(payload)
             payload["trade_seq"] = int(sequence)
-        elif payload.get("action") in {"CLOSE_TICKET", "MODIFY_SL", "MODIFY_TP", "MOVE_STOP"}:
+        elif payload.get("action") in {"CLOSE_TICKET", "MODIFY_SL", "MODIFY_TP", "MOVE_STOP", "PROTECT_ALL"}:
             sequence = int(payload.get("ticket", 0) or 0)
             if sequence > 0:
                 mapped = con.execute(
