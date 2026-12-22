@@ -365,8 +365,8 @@ def handle_update(update):
         )
         return
 
+    # Silently ignore messages outside the configured VIP chat.
     if ALLOWED_CHAT and chat_id != ALLOWED_CHAT:
-        send_telegram(chat_id, "غير مصرح لك باستخدام أوامر AZZAM_VIP في هذه المحادثة.")
         return
 
     payload, error = parse_command(text_in)
@@ -376,13 +376,9 @@ def handle_update(update):
     if not error and payload and payload.get("action") == "POINTS":
         send_telegram(chat_id, realized_points_message())
         return
-    if error:
-        command_words = ("شراء", "بيع", "صفقة", "معلق", "استوب", "الاستوب",
-                         "هدف", "الهدف", "حجز", "تأمين", "خروج", "إغلاق",
-                         "إلغاء", "حالة", "رصيد", "الحساب", "تقرير",
-                         "النتائج المحققة الآن", "إيقاف الناسخ", "استئناف الناسخ")
-        if any(word in text_in for word in command_words):
-            send_telegram(chat_id, error)
+    # Ignore every non-command message silently. Only recognized trade/control
+    # commands are queued; ordinary discussion and target announcements do nothing.
+    if error or not payload:
         return
     command_id = enqueue(chat_id, payload)
     send_telegram(chat_id, f"تم استلام الأمر #{command_id}، بانتظار تأكيد منصة MT5.")
