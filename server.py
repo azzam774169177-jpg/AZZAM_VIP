@@ -825,21 +825,17 @@ def daily_report_loop():
                 send_daily_report(now.date().isoformat())
             except Exception:
                 app.logger.exception("Daily report generation failed")
-            time.sleep(65)
-        elif now.weekday() == 0 and now.hour == 0 and now.minute >= 5:
+        if now.weekday() == 0 and now.hour == 0 and now.minute >= 5:
             try:
                 send_weekly_report(now)
             except Exception:
                 app.logger.exception("Weekly report generation failed")
-            time.sleep(65)
-        elif now.day == 1 and now.hour == 0 and now.minute >= 10:
+        if now.day == 1 and now.hour == 0 and now.minute >= 10:
             try:
                 send_monthly_report(now)
             except Exception:
                 app.logger.exception("Monthly report generation failed")
-            time.sleep(65)
-        else:
-            time.sleep(20)
+        time.sleep(20)
 
 
 
