@@ -646,12 +646,12 @@ def send_daily_report(day_key):
     weekday = weekday_names[report_date.weekday()]
     formatted_date = report_date.strftime("%Y/%m/%d")
     message = (
-        "👑 آًسًــــــطوُرة«♕»آلَمِــــجَآلَ\\n\\n"
-        f"📊 جرد نتائج اليوم {weekday}\\n\\n"
-        f"📅 {formatted_date}\\n\\n"
-        f"🟢 {positive_points:.0f} نقطة ربح\\n\\n"
-        f"🔴 {negative_points:.0f} نقطة خسارة\\n\\n"
-        f"🏆 صافي النتائج: {net_points:+.0f} نقطة\\n\\n"
+        "👑 آًسًــــــطوُرة«♕»آلَمِــــجَآلَ\n\n"
+        f"📊 جرد نتائج اليوم {weekday}\n\n"
+        f"📅 {formatted_date}\n\n"
+        f"🟢 {positive_points:.0f} نقطة ربح\n\n"
+        f"🔴 {negative_points:.0f} نقطة خسارة\n\n"
+        f"🏆 صافي النتائج: {net_points:+.0f} نقطة\n\n"
         "👑 أسطورة المجال… الالتزام قبل الأرباح."
     )
     if not send_telegram(ALLOWED_CHAT, message):
@@ -693,11 +693,11 @@ def realized_points_message():
                FROM closed_trades"""
         ).fetchone()
     return (
-        "📊 إجمالي النقاط المحققة — AZZAM_VIP\\n"
-        f"📈 صافي النقاط: {row['points']:+.1f}\\n"
-        f"💰 صافي النتيجة: {row['profit']:+.2f}$\\n"
-        f"🔢 الصفقات المغلقة: {row['trades']}\\n"
-        f"✅ رابحة: {row['wins'] or 0} | ❌ خاسرة: {row['losses'] or 0}\\n"
+        "📊 إجمالي النقاط المحققة — AZZAM_VIP\n"
+        f"📈 صافي النقاط: {row['points']:+.1f}\n"
+        f"💰 صافي النتيجة: {row['profit']:+.2f}$\n"
+        f"🔢 الصفقات المغلقة: {row['trades']}\n"
+        f"✅ رابحة: {row['wins'] or 0} | ❌ خاسرة: {row['losses'] or 0}\n"
         "المجموع محسوب من الصفقات المغلقة المسجلة فقط."
     )
 
@@ -731,19 +731,19 @@ def send_weekly_report(now=None):
         best = max(rows, key=lambda row: row["profit"]) if rows else None
         worst = min(rows, key=lambda row: row["profit"]) if rows else None
         message = (
-            "📚 الجرد الأسبوعي AZZAM_VIP\\n"
-            f"📅 من {week_start.isoformat()} إلى {(week_end - timedelta(days=1)).isoformat()} (السعودية)\\n"
-            f"📌 الصفقات المغلقة: {total}\\n🟢 شراء: {buys} | 🔴 بيع: {sells}\\n"
-            f"✅ رابحة: {wins} | ❌ خاسرة: {losses}\\n"
-            f"📈 صافي النقاط: {points:+.1f}\\n💰 صافي النتيجة: {net:+.2f}$"
+            "📚 الجرد الأسبوعي AZZAM_VIP\n"
+            f"📅 من {week_start.isoformat()} إلى {(week_end - timedelta(days=1)).isoformat()} (السعودية)\n"
+            f"📌 الصفقات المغلقة: {total}\n🟢 شراء: {buys} | 🔴 بيع: {sells}\n"
+            f"✅ رابحة: {wins} | ❌ خاسرة: {losses}\n"
+            f"📈 صافي النقاط: {points:+.1f}\n💰 صافي النتيجة: {net:+.2f}$"
         )
         if best:
             message += (
-                f"\\n🏆 أفضل صفقة: {best['profit']:+.2f}$ — {best['position_ticket']}"
-                f"\\n📉 أضعف صفقة: {worst['profit']:+.2f}$ — {worst['position_ticket']}"
+                f"\n🏆 أفضل صفقة: {best['profit']:+.2f}$ — {best['position_ticket']}"
+                f"\n📉 أضعف صفقة: {worst['profit']:+.2f}$ — {worst['position_ticket']}"
             )
         if not total:
-            message += "\\nلا توجد صفقات مغلقة مسجلة هذا الأسبوع."
+            message += "\nلا توجد صفقات مغلقة مسجلة هذا الأسبوع."
         if not send_telegram(ALLOWED_CHAT, message):
             app.logger.error("Weekly report send failed for %s", week_key)
             return
