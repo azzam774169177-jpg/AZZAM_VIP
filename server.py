@@ -627,7 +627,7 @@ def bridge_trade_closed():
                 "SELECT trade_seq FROM trade_sequence_positions WHERE position_ticket=?",
                 (position_ticket,)
             ).fetchone()
-        serial_text = f"🆔 رقم الصفقة: {mapped['trade_seq']}\n" if mapped else ""
+        serial_text = f"الصفقة رقم 🆔: {mapped['trade_seq']}\n" if mapped else ""
         message = (
             f"{icon} تم تحقيق الهدف بنجاح ✅\n" if reason == "TP" else f"{icon} تم إغلاق الصفقة — {outcome}\n"
             f"{serial_text}"
