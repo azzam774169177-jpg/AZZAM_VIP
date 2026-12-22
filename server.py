@@ -68,6 +68,10 @@ def init_db():
             week_key TEXT PRIMARY KEY,
             sent_at INTEGER NOT NULL
         )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS monthly_reports (
+            month_key TEXT PRIMARY KEY,
+            sent_at INTEGER NOT NULL
+        )""")
         con.execute("""CREATE TABLE IF NOT EXISTS trade_sequences (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             created_at INTEGER NOT NULL
@@ -622,10 +626,75 @@ def bridge_trade_closed():
     return jsonify(ok=True, inserted=inserted)
 
 
+def _report_metrics(rows):
+    total = len(rows)
+    wins = sum(1 for row in rows if float(row["profit"]) > 0)
+    losses = sum(1 for row in rows if float(row["profit"]) < 0)
+    gross_profit = sum(float(row["profit"]) for row in rows if float(row["profit"]) > 0)
+    gross_loss = abs(sum(float(row["profit"]) for row in rows if float(row["profit"]) < 0))
+    net = gross_profit - gross_loss
+    positive_points = sum(max(0.0, float(row["points"])) for row in rows) / 1000
+    negative_points = sum(abs(min(0.0, float(row["points"]))) for row in rows) / 1000
+    net_points = positive_points - negative_points
+    buys = sum(1 for row in rows if row["side"] == "BUY")
+    sells = total - buys
+    rate = (wins / total * 100) if total else 0.0
+    return total, wins, losses, gross_profit, gross_loss, net, positive_points, negative_points, net_points, buys, sells, rate
+
+
+def _report_message(title, period, rows):
+    (total, wins, losses, gross_profit, gross_loss, net, positive_points,
+     negative_points, net_points, buys, sells, rate) = _report_metrics(rows)
+    best = max(rows, key=lambda row: float(row["profit"])) if rows else None
+    worst = min(rows, key=lambda row: float(row["profit"])) if rows else None
+    lines = [
+        "👑 آًسًــــــطوُرة«♕»آلَمِــــجَآلَ",
+        "",
+        title,
+        "",
+        "📅 " + period,
+        "",
+        "━━━━━━━━━━━━━━",
+        "",
+        f"🟢 نقاط الربح: {positive_points:.1f}",
+        "",
+        f"🔴 نقاط الخسارة: {negative_points:.1f}",
+        "",
+        f"🏆 صافي النقاط: {net_points:+.1f}",
+        "",
+        f"💰 إجمالي الأرباح: {gross_profit:.2f}$",
+        "",
+        f"💸 إجمالي الخسائر: {gross_loss:.2f}$",
+        "",
+        f"💎 صافي النتيجة: {net:+.2f}$",
+        "",
+        "━━━━━━━━━━━━━━",
+        "",
+        f"📌 إجمالي الصفقات: {total}",
+        "",
+        f"✅ الصفقات الرابحة: {wins}",
+        "",
+        f"❌ الصفقات الخاسرة: {losses}",
+        "",
+        f"🎯 نسبة النجاح: {rate:.1f}%",
+        "",
+        f"🟢 صفقات الشراء: {buys}",
+        "",
+        f"🔴 صفقات البيع: {sells}",
+    ]
+    if best:
+        lines += ["", "━━━━━━━━━━━━━━", "",
+                  f"🥇 أفضل صفقة: {float(best['profit']):+.2f}$",
+                  f"📉 أضعف صفقة: {float(worst['profit']):+.2f}$"]
+    if not total:
+        lines += ["", "لا توجد صفقات مغلقة مسجلة خلال هذه الفترة."]
+    lines += ["", "👑 أسطورة المجال… الانضباط يصنع النتائج."]
+    return "\n".join(lines)
+
+
 def send_daily_report(day_key):
     with db() as con:
-        existing = con.execute("SELECT 1 FROM daily_reports WHERE day_key=?", (day_key,)).fetchone()
-        if existing:
+        if con.execute("SELECT 1 FROM daily_reports WHERE day_key=?", (day_key,)).fetchone():
             return
         rows = con.execute(
             """SELECT side,profit,points,position_ticket FROM closed_trades
@@ -634,28 +703,15 @@ def send_daily_report(day_key):
         if not ALLOWED_CHAT:
             app.logger.error("Daily report skipped: TELEGRAM_ALLOWED_CHAT_ID is missing")
             return
+        message = _report_message("📊 الجرد اليومي لنتائج التداول",
+                                  datetime.strptime(day_key, "%Y-%m-%d").strftime("%Y/%m/%d"), rows)
+        if not send_telegram(ALLOWED_CHAT, message):
+            app.logger.error("Daily report send failed for %s", day_key)
+            return
         con.execute("INSERT OR IGNORE INTO daily_reports(day_key,sent_at) VALUES(?,?)",
                     (day_key, int(time.time())))
         con.commit()
 
-    positive_points = sum(max(0.0, float(r["points"])) for r in rows) / 1000
-    negative_points = sum(abs(min(0.0, float(r["points"]))) for r in rows) / 1000
-    net_points = positive_points - negative_points
-    weekday_names = ["الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد"]
-    report_date = datetime.strptime(day_key, "%Y-%m-%d")
-    weekday = weekday_names[report_date.weekday()]
-    formatted_date = report_date.strftime("%Y/%m/%d")
-    message = (
-        "👑 آًسًــــــطوُرة«♕»آلَمِــــجَآلَ\\n\\n"
-        f"📊 جرد نتائج اليوم {weekday}\\n\\n"
-        f"📅 {formatted_date}\\n\\n"
-        f"🟢 {positive_points:.0f} نقطة ربح\\n\\n"
-        f"🔴 {negative_points:.0f} نقطة خسارة\\n\\n"
-        f"🏆 صافي النتائج: {net_points:+.0f} نقطة\\n\\n"
-        "👑 أسطورة المجال… الالتزام قبل الأرباح."
-    )
-    if not send_telegram(ALLOWED_CHAT, message):
-        app.logger.error("Daily report send failed for %s", day_key)
 
 
 def realized_results_now_message():
@@ -721,34 +777,43 @@ def send_weekly_report(now=None):
         if not ALLOWED_CHAT:
             app.logger.error("Weekly report skipped: TELEGRAM_ALLOWED_CHAT_ID is missing")
             return
-        total = len(rows)
-        buys = sum(1 for row in rows if row["side"] == "BUY")
-        sells = total - buys
-        wins = sum(1 for row in rows if row["profit"] > 0)
-        losses = sum(1 for row in rows if row["profit"] < 0)
-        net = sum(row["profit"] for row in rows)
-        points = sum(row["points"] for row in rows)
-        best = max(rows, key=lambda row: row["profit"]) if rows else None
-        worst = min(rows, key=lambda row: row["profit"]) if rows else None
-        message = (
-            "📚 الجرد الأسبوعي AZZAM_VIP\\n"
-            f"📅 من {week_start.isoformat()} إلى {(week_end - timedelta(days=1)).isoformat()} (السعودية)\\n"
-            f"📌 الصفقات المغلقة: {total}\\n🟢 شراء: {buys} | 🔴 بيع: {sells}\\n"
-            f"✅ رابحة: {wins} | ❌ خاسرة: {losses}\\n"
-            f"📈 صافي النقاط: {points:+.1f}\\n💰 صافي النتيجة: {net:+.2f}$"
-        )
-        if best:
-            message += (
-                f"\\n🏆 أفضل صفقة: {best['profit']:+.2f}$ — {best['position_ticket']}"
-                f"\\n📉 أضعف صفقة: {worst['profit']:+.2f}$ — {worst['position_ticket']}"
-            )
-        if not total:
-            message += "\\nلا توجد صفقات مغلقة مسجلة هذا الأسبوع."
+        period = f"من {week_start.strftime('%Y/%m/%d')} إلى {(week_end - timedelta(days=1)).strftime('%Y/%m/%d')}"
+        message = _report_message("📚 الجرد الأسبوعي لنتائج التداول", period, rows)
         if not send_telegram(ALLOWED_CHAT, message):
             app.logger.error("Weekly report send failed for %s", week_key)
             return
         con.execute("INSERT OR IGNORE INTO weekly_reports(week_key,sent_at) VALUES(?,?)",
                     (week_key, int(time.time())))
+        con.commit()
+
+
+def send_monthly_report(now=None):
+    tz = timezone(timedelta(hours=3))
+    now = now or datetime.now(tz)
+    first_this_month = now.date().replace(day=1)
+    last_month_end = first_this_month
+    last_month_start = (first_this_month - timedelta(days=1)).replace(day=1)
+    start_ts = int(datetime.combine(last_month_start, datetime.min.time(), tzinfo=tz).timestamp())
+    end_ts = int(datetime.combine(last_month_end, datetime.min.time(), tzinfo=tz).timestamp())
+    month_key = last_month_start.strftime("%Y-%m")
+    with db() as con:
+        if con.execute("SELECT 1 FROM monthly_reports WHERE month_key=?", (month_key,)).fetchone():
+            return
+        rows = con.execute(
+            """SELECT side,profit,points,position_ticket FROM closed_trades
+               WHERE closed_at>=? AND closed_at<? ORDER BY closed_at""",
+            (start_ts, end_ts)
+        ).fetchall()
+        if not ALLOWED_CHAT:
+            app.logger.error("Monthly report skipped: TELEGRAM_ALLOWED_CHAT_ID is missing")
+            return
+        period = f"{last_month_start.strftime('%Y/%m/%d')} إلى {(last_month_end - timedelta(days=1)).strftime('%Y/%m/%d')}"
+        message = _report_message("🏆 الجرد الشهري وحصاد الأداء", period, rows)
+        if not send_telegram(ALLOWED_CHAT, message):
+            app.logger.error("Monthly report send failed for %s", month_key)
+            return
+        con.execute("INSERT OR IGNORE INTO monthly_reports(month_key,sent_at) VALUES(?,?)",
+                    (month_key, int(time.time())))
         con.commit()
 
 
@@ -766,6 +831,12 @@ def daily_report_loop():
                 send_weekly_report(now)
             except Exception:
                 app.logger.exception("Weekly report generation failed")
+            time.sleep(65)
+        elif now.day == 1 and now.hour == 0 and now.minute >= 10:
+            try:
+                send_monthly_report(now)
+            except Exception:
+                app.logger.exception("Monthly report generation failed")
             time.sleep(65)
         else:
             time.sleep(20)
