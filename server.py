@@ -99,13 +99,16 @@ def bridge_auth(fn):
     return wrapped
 
 
-def send_telegram(chat_id, text):
+def send_telegram(chat_id, text, reply_markup=None):
     if not BOT_API:
         return False
     try:
+        payload = {"chat_id": chat_id, "text": text}
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
         response = requests.post(
             BOT_API + "/sendMessage",
-            json={"chat_id": chat_id, "text": text},
+            json=payload,
             timeout=10,
         )
         response.raise_for_status()
@@ -352,9 +355,17 @@ def handle_update(update):
 
     command = text_in.split()[0].split("@")[0].lower()
     if command in ("/start", "/help"):
+        private_keyboard = None
+        if chat.get("type") == "private":
+            private_keyboard = {
+                "keyboard": [[{"text": "📊 النتائج المحققة الآن"}]],
+                "resize_keyboard": True,
+                "is_persistent": True,
+            }
         send_telegram(
             chat_id,
             "🏆 AZZAM_VIP — قائمة الأوامر\n\n"
+            "📊 استخدم زر النتائج المحققة الآن لعرض ملخص نتائج اليوم.\n\n"
             "فتح مباشر: شراء مباشر [اللوت] | بيع مباشر [اللوت]\n"
             "فتح بسعر السوق: شراء [اللوت] [SL] [TP] | بيع [اللوت] [SL] [TP]\n"
             "إشارة: صفقة شراء/بيع + الدخول + الهدف + الاستوب\n"
@@ -365,7 +376,8 @@ def handle_update(update):
             "إغلاق صفقة [التذكرة] | إغلاق جميع | إغلاق شراء | إغلاق بيع\n"
             "إلغاء المعلق [التذكرة] | إلغاء جميع المعلقات\n"
             "إيقاف الناسخ | استئناف الناسخ\n\n"
-            "يشترط اتصال MT5 وتفعيل التداول الحقيقي في إعدادات الإكسبرت."
+            "يشترط اتصال MT5 وتفعيل التداول الحقيقي في إعدادات الإكسبرت.",
+            reply_markup=private_keyboard,
         )
         return
 
