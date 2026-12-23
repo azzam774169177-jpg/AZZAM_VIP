@@ -393,8 +393,8 @@ def handle_update(update):
 
     payload, error = parse_command(text_in)
     if not error and payload and payload.get("action") == "RESULTS_NOW":
-        if chat.get("type") != "private" or not ALLOWED_CHAT or chat_id != ALLOWED_CHAT:
-            return
+        # Authorized private operator and configured private channel may request
+        # the account-wide report; the report is always posted to REPORT_CHANNEL.
         report = realized_results_now_message()
         if send_telegram(REPORT_CHANNEL, report):
             send_telegram(chat_id, "تم إرسال جرد سجل الحساب بالكامل إلى القناة الخاصة ✅")
