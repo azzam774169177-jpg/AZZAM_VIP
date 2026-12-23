@@ -384,7 +384,10 @@ def handle_update(update):
         )
         return
 
-    if ALLOWED_CHAT and chat_id != ALLOWED_CHAT:
+    # Accept commands from the authorized private operator chat and the
+    # explicitly configured private report channel. Keep all other chats blocked.
+    authorized_chats = {value for value in (ALLOWED_CHAT, REPORT_CHANNEL) if value}
+    if authorized_chats and chat_id not in authorized_chats:
         send_telegram(chat_id, "غير مصرح لك باستخدام أوامر AZZAM_VIP في هذه المحادثة.")
         return
 
