@@ -100,7 +100,7 @@ void ReportClosedDeal(const ulong deal)
    payload+="\"reason\":\""+reason+"\",";
    payload+="\"closed_at\":"+IntegerToString(closedAt)+",";
    payload+="\"account_login\":"+IntegerToString((long)AccountInfoInteger(ACCOUNT_LOGIN))+",";
-   payload+="\"account_server\":\""+AccountInfoString(ACCOUNT_SERVER)+"\";
+   payload+="\"account_server\":\""+AccountInfoString(ACCOUNT_SERVER)+"\"";
    payload+="}";
    string response; int code=0;
    if(!HttpRequest("POST","/bridge/trade-closed",payload,response,code))
