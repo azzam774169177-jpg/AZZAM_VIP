@@ -680,7 +680,26 @@ def bridge_history_sync_complete():
         con.commit()
     return jsonify(ok=True, sent=sent)
 
+def _group_position_rows(rows):
+    # MT5 can report several exit deals for one position (partial closes).
+    # The report counts the position once and sums all its realized components.
+    grouped = {}
+    for row in rows:
+        key = str(row["position_ticket"])
+        if key not in grouped:
+            grouped[key] = {
+                "position_ticket": key,
+                "side": row["side"],
+                "profit": 0.0,
+                "points": 0.0,
+            }
+        grouped[key]["profit"] += float(row["profit"])
+        grouped[key]["points"] += float(row["points"])
+    return list(grouped.values())
+
+
 def _report_metrics(rows):
+    rows = _group_position_rows(rows)
     total = len(rows)
     wins = sum(1 for row in rows if float(row["profit"]) > 0)
     losses = sum(1 for row in rows if float(row["profit"]) < 0)
