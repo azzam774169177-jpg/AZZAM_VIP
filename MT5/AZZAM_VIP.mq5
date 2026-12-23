@@ -49,7 +49,7 @@ string DealReasonCode(const long reason)
    if(reason==DEAL_REASON_SL) return "SL";
    return "CLOSE";
 }
-void ReportClosedDeal(const ulong deal)
+void ReportClosedDeal(const ulong deal,const bool notify=true)
 {
    if(!HistoryDealSelect(deal)) return;
    long entryType=HistoryDealGetInteger(deal,DEAL_ENTRY);
@@ -76,6 +76,7 @@ void ReportClosedDeal(const ulong deal)
    double closePrice=HistoryDealGetDouble(deal,DEAL_PRICE);
    double volume=HistoryDealGetDouble(deal,DEAL_VOLUME);
    string dealSymbol=HistoryDealGetString(deal,DEAL_SYMBOL);
+   SymbolSelect(dealSymbol,true);
    double point=SymbolInfoDouble(dealSymbol,SYMBOL_POINT);
    int dealDigits=(int)SymbolInfoInteger(dealSymbol,SYMBOL_DIGITS);
    if(point<=0 || closePrice<=0) return;
@@ -125,7 +126,7 @@ void SyncAccountHistory()
       long entry=(long)HistoryDealGetInteger(tickets[i],DEAL_ENTRY);
       if(entry==DEAL_ENTRY_OUT || entry==DEAL_ENTRY_OUT_BY || entry==DEAL_ENTRY_INOUT)
       {
-         ReportClosedDeal(tickets[i]);
+         ReportClosedDeal(tickets[i],false);
          submitted++;
       }
    }
