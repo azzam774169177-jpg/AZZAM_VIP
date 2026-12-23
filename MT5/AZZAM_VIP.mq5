@@ -537,6 +537,15 @@ void ProcessCommand(const string json,const long commandId)
    double price=JsonNumber(json,"price",0);
    long tradeSequence=JsonLong(json,"trade_seq",0);
 
+   if(action=="SYNC_RESULTS")
+   {
+      SyncAccountHistory();
+      string syncPayload="{\"id\":"+IntegerToString(commandId)+"}";
+      string syncResponse; int syncCode=0;
+      if(!HttpRequest("POST","/bridge/history-sync-complete",syncPayload,syncResponse,syncCode))
+         SendResult(commandId,"تعذرت مزامنة سجل الحساب. HTTP="+IntegerToString(syncCode));
+      return;
+   }
    if(action=="STATUS") { SendResult(commandId,StatusMessage()); return; }
    if(action=="ACCOUNT" || action=="REPORT") { SendResult(commandId,AccountMessage()+"\n"+StatusMessage()); return; }
    if(action=="PAUSE") { g_paused=true; SendResult(commandId,"⏸ تم إيقاف استقبال أوامر التداول."); return; }
