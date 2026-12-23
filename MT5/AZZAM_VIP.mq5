@@ -115,22 +115,26 @@ void SyncAccountHistory()
       Print("AZZAM_VIP: account history selection failed. Error=",GetLastError());
       return;
    }
+   // Collect all exit deal tickets BEFORE ReportClosedDeal changes the selected history.
    int total=HistoryDealsTotal();
-   ulong tickets[];
-   ArrayResize(tickets,total);
-   for(int i=0;i<total;i++) tickets[i]=HistoryDealGetTicket(i);
-   int submitted=0;
+   ulong exitTickets[];
+   int exitCount=0;
+   ArrayResize(exitTickets,total);
    for(int i=0;i<total;i++)
    {
-      if(tickets[i]==0) continue;
-      long entry=(long)HistoryDealGetInteger(tickets[i],DEAL_ENTRY);
+      ulong ticket=HistoryDealGetTicket(i);
+      if(ticket==0) continue;
+      long entry=(long)HistoryDealGetInteger(ticket,DEAL_ENTRY);
       if(entry==DEAL_ENTRY_OUT || entry==DEAL_ENTRY_OUT_BY || entry==DEAL_ENTRY_INOUT)
-      {
-         ReportClosedDeal(tickets[i],false);
-         submitted++;
-      }
+         exitTickets[exitCount++]=ticket;
    }
-   Print("AZZAM_VIP: account-wide historical close sync scanned ",submitted," exit deals.");
+   int submitted=0;
+   for(int i=0;i<exitCount;i++)
+   {
+      ReportClosedDeal(exitTickets[i],false);
+      submitted++;
+   }
+   Print("AZZAM_VIP: account-wide historical close sync submitted ",submitted," exit deals.");
 }
 
 void SetStagedTargets(const ulong positionId,const double target1,const double target2,const double target3)
