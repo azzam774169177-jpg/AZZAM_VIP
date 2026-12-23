@@ -178,6 +178,9 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
    ReportClosedDeal(trans.deal);
 }
 
+void ManageStagedProfit();
+void PollBridge();
+
 void OnTimer()
 {
    if(g_busy) return;
