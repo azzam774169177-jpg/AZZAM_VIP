@@ -20,6 +20,7 @@ MT5_ALLOWED_LOGIN = int(os.getenv("MT5_ALLOWED_LOGIN", "28913842"))
 MT5_ALLOWED_SERVER = os.getenv("MT5_ALLOWED_SERVER", "Weltrade-Real").strip()
 TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 ALLOWED_CHAT = str(os.getenv("TELEGRAM_ALLOWED_CHAT_ID", "")).strip()
+REPORT_CHANNEL = str(os.getenv("TELEGRAM_CHANNEL_ID", "-1001616457895")).strip()
 BOT_API = f"https://api.telegram.org/bot{TG_TOKEN}" if TG_TOKEN else ""
 WEBHOOK_URL = os.getenv("TELEGRAM_WEBHOOK_URL", "https://azzam-vip.onrender.com/telegram/webhook")
 
@@ -389,7 +390,13 @@ def handle_update(update):
 
     payload, error = parse_command(text_in)
     if not error and payload and payload.get("action") == "RESULTS_NOW":
-        send_telegram(chat_id, realized_results_now_message())
+        if chat.get("type") != "private" or not ALLOWED_CHAT or chat_id != ALLOWED_CHAT:
+            return
+        report = realized_results_now_message()
+        if send_telegram(REPORT_CHANNEL, report):
+            send_telegram(chat_id, "تم إرسال جرد سجل الحساب بالكامل إلى القناة الخاصة ✅")
+        else:
+            send_telegram(chat_id, "تعذر إرسال الجرد إلى القناة. تأكد أن البوت مشرف في القناة الخاصة.")
         return
     if not error and payload and payload.get("action") == "POINTS":
         send_telegram(chat_id, realized_points_message())
@@ -638,7 +645,7 @@ def bridge_trade_closed():
         message = (
             f"{icon} تم تحقيق الهدف بنجاح ✅\n" if reason == "TP" else f"{icon} تم إغلاق الصفقة — {outcome}\n"
             f"{serial_text}"
-            f"📈 النقاط: {points / 1000:+.0f}\n"
+            f"📈 النقاط: {points:+.0f}\n"
             f"💰 النتيجة: {profit:+.2f}$"
         )
         send_telegram(ALLOWED_CHAT, message)
@@ -652,8 +659,8 @@ def _report_metrics(rows):
     gross_profit = sum(float(row["profit"]) for row in rows if float(row["profit"]) > 0)
     gross_loss = abs(sum(float(row["profit"]) for row in rows if float(row["profit"]) < 0))
     net = gross_profit - gross_loss
-    positive_points = sum(max(0.0, float(row["points"])) for row in rows) / 1000
-    negative_points = sum(abs(min(0.0, float(row["points"]))) for row in rows) / 1000
+    positive_points = sum(max(0.0, float(row["points"])) for row in rows)
+    negative_points = sum(abs(min(0.0, float(row["points"]))) for row in rows)
     net_points = positive_points - negative_points
     buys = sum(1 for row in rows if row["side"] == "BUY")
     sells = total - buys
@@ -734,28 +741,16 @@ def send_daily_report(day_key):
 
 
 def realized_results_now_message():
-    tz = timezone(timedelta(hours=3))
-    day_key = datetime.now(tz).date().isoformat()
+    # Account-wide report: manual and EA closes imported by the MT5 history sync.
     with db() as con:
-        row = con.execute(
-            """SELECT COUNT(*) AS trades,
-                      COALESCE(SUM(CASE WHEN profit>0 THEN profit ELSE 0 END),0) AS gross_profit,
-                      COALESCE(SUM(CASE WHEN profit<0 THEN profit ELSE 0 END),0) AS gross_loss,
-                      COALESCE(SUM(profit),0) AS net,
-                      COALESCE(SUM(CASE WHEN profit>0 THEN 1 ELSE 0 END),0) AS wins,
-                      COALESCE(SUM(CASE WHEN profit<0 THEN 1 ELSE 0 END),0) AS losses
-               FROM closed_trades WHERE day_key=?""",
-            (day_key,)
-        ).fetchone()
-    return (
-        "👑 آًسًــــــطوُرة«♕»آلَمِــــجَآلَ\n\n"
-        "📊 النتائج المحققة الآن\n\n"
-        f"🟢 إجمالي الأرباح: {row['gross_profit']:.2f}$\n\n"
-        f"🔴 إجمالي الخسائر: {abs(row['gross_loss']):.2f}$\n\n"
-        f"🏆 صافي النتائج: {row['net']:+.2f}$\n\n"
-        f"✅ الصفقات الرابحة: {row['wins']}\n\n"
-        f"❌ الصفقات الخاسرة: {row['losses']}\n\n"
-        f"📌 إجمالي الصفقات: {row['trades']}"
+        rows = con.execute(
+            """SELECT side,profit,points,position_ticket FROM closed_trades
+               ORDER BY closed_at"""
+        ).fetchall()
+    return _report_message(
+        "📊 النتائج المحققة الآن",
+        "سجل الحساب بالكامل — جميع الصفقات المغلقة",
+        rows
     )
 
 def realized_points_message():
