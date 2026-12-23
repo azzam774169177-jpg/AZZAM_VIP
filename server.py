@@ -16,6 +16,8 @@ app = Flask(__name__)
 app.logger.setLevel("INFO")  # Ensure webhook setup diagnostics are visible in Render logs.
 DB_PATH = os.getenv("DATABASE_PATH", "azzam_vip.sqlite3")
 BRIDGE_TOKEN = os.getenv("BRIDGE_TOKEN", "")
+MT5_ALLOWED_LOGIN = int(os.getenv("MT5_ALLOWED_LOGIN", "28913842"))
+MT5_ALLOWED_SERVER = os.getenv("MT5_ALLOWED_SERVER", "Weltrade-Real").strip()
 TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 ALLOWED_CHAT = str(os.getenv("TELEGRAM_ALLOWED_CHAT_ID", "")).strip()
 BOT_API = f"https://api.telegram.org/bot{TG_TOKEN}" if TG_TOKEN else ""
@@ -585,7 +587,8 @@ def bridge_trade_activated():
 def bridge_trade_closed():
     data = request.get_json(silent=True) or {}
     required = ("deal_ticket", "position_ticket", "side", "entry_price",
-                "close_price", "volume", "profit", "points", "reason", "closed_at")
+                "close_price", "volume", "profit", "points", "reason", "closed_at",
+                "account_login", "account_server")
     if any(key not in data for key in required):
         return jsonify(ok=False, error="missing_trade_fields"), 400
     try:
@@ -601,6 +604,10 @@ def bridge_trade_closed():
         points = float(data["points"])
         closed_at = int(data["closed_at"])
         reason = str(data["reason"])[:24]
+        account_login = int(data["account_login"])
+        account_server = str(data["account_server"]).strip()
+        if account_login != MT5_ALLOWED_LOGIN or account_server != MT5_ALLOWED_SERVER:
+            return jsonify(ok=False, error="account_mismatch"), 403
         if volume <= 0 or entry_price <= 0 or close_price <= 0:
             raise ValueError("invalid trade values")
     except (TypeError, ValueError, OverflowError):
