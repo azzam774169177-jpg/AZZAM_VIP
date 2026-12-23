@@ -769,15 +769,18 @@ def send_daily_report(day_key):
 
 
 def realized_results_now_message():
-    # Account-wide report: manual and EA closes imported by the MT5 history sync.
+    # Today-only report (Yemen/Sanaa UTC+3), including manual and EA closes.
+    tz = timezone(timedelta(hours=3))
+    today = datetime.now(tz).date().isoformat()
     with db() as con:
         rows = con.execute(
             """SELECT side,profit,points,position_ticket FROM closed_trades
-               ORDER BY closed_at"""
+               WHERE day_key=? ORDER BY closed_at""",
+            (today,)
         ).fetchall()
     return _report_message(
         "📊 النتائج المحققة الآن",
-        "سجل الحساب بالكامل — جميع الصفقات المغلقة",
+        "نتائج اليوم — جميع الصفقات المغلقة",
         rows
     )
 
