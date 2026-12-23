@@ -393,13 +393,9 @@ def handle_update(update):
 
     payload, error = parse_command(text_in)
     if not error and payload and payload.get("action") == "RESULTS_NOW":
-        # Authorized private operator and configured private channel may request
-        # the account-wide report; the report is always posted to REPORT_CHANNEL.
-        report = realized_results_now_message()
-        if send_telegram(REPORT_CHANNEL, report):
-            send_telegram(chat_id, "تم إرسال جرد سجل الحساب بالكامل إلى القناة الخاصة ✅")
-        else:
-            send_telegram(chat_id, "تعذر إرسال الجرد إلى القناة. تأكد أن البوت مشرف في القناة الخاصة.")
+        # Ask the connected MT5 terminal for a fresh account-wide history scan.
+        command_id = enqueue(chat_id, {"action": "SYNC_RESULTS"})
+        send_telegram(chat_id, f"⏳ جارٍ قراءة رصيد الحساب وسجل الصفقات المغلقة مباشرة من MT5... (طلب #{command_id})")
         return
     if not error and payload and payload.get("action") == "POINTS":
         send_telegram(chat_id, realized_points_message())
@@ -654,6 +650,35 @@ def bridge_trade_closed():
         send_telegram(ALLOWED_CHAT, message)
     return jsonify(ok=True, inserted=inserted)
 
+
+
+@app.post("/bridge/history-sync-complete")
+@bridge_auth
+def bridge_history_sync_complete():
+    data = request.get_json(silent=True) or {}
+    try:
+        command_id = int(data.get("id", 0))
+    except (TypeError, ValueError, OverflowError):
+        return jsonify(ok=False, error="invalid_command_id"), 400
+    with db() as con:
+        row = con.execute("SELECT chat_id,payload FROM commands WHERE id=?", (command_id,)).fetchone()
+    if row is None:
+        return jsonify(ok=False, error="command_not_found"), 404
+    try:
+        payload = json.loads(row["payload"])
+    except (TypeError, ValueError):
+        payload = {}
+    if payload.get("action") != "SYNC_RESULTS":
+        return jsonify(ok=False, error="not_a_results_sync"), 400
+    report = realized_results_now_message()
+    sent = send_telegram(REPORT_CHANNEL, report)
+    send_telegram(row["chat_id"], "تم تحديث سجل الحساب من MT5 وإرسال النتائج إلى القناة الخاصة ✅" if sent
+                  else "اكتملت القراءة، لكن تعذر إرسال التقرير إلى القناة الخاصة.")
+    with db() as con:
+        con.execute("UPDATE commands SET status='completed',result=? WHERE id=?",
+                    (json.dumps({"history_sync": True, "sent": sent}), command_id))
+        con.commit()
+    return jsonify(ok=True, sent=sent)
 
 def _report_metrics(rows):
     total = len(rows)
