@@ -37,7 +37,8 @@ int OnInit()
    trade.SetDeviationInPoints(MaxDeviationPoints);
    trade.SetTypeFillingBySymbol(TradeSymbol);
    if(!EventSetTimer(MathMax(1,PollSeconds))) return INIT_FAILED;
-   Print("AZZAM_VIP v3.04 initialized. Live trading input=",EnableLiveTrading);
+   SyncAccountHistory(); // Import all historical closes, including manual trades, on startup.
+   Print("AZZAM_VIP v3.05 initialized. Account-wide history sync completed. Live trading input=",EnableLiveTrading);
    return INIT_SUCCEEDED;
 }
 void OnDeinit(const int reason) { EventKillTimer(); }
@@ -78,7 +79,10 @@ void ReportClosedDeal(const ulong deal)
    double point=SymbolInfoDouble(dealSymbol,SYMBOL_POINT);
    int dealDigits=(int)SymbolInfoInteger(dealSymbol,SYMBOL_DIGITS);
    if(point<=0 || closePrice<=0) return;
-   double points=(side=="BUY")?(closePrice-entryPrice)/point:(entryPrice-closePrice)/point;
+   // AZZAM reporting convention: one account-currency dollar of P/L equals one point.
+   double points=HistoryDealGetDouble(deal,DEAL_PROFIT)+
+                 HistoryDealGetDouble(deal,DEAL_SWAP)+
+                 HistoryDealGetDouble(deal,DEAL_COMMISSION);
    double profit=HistoryDealGetDouble(deal,DEAL_PROFIT)+
                  HistoryDealGetDouble(deal,DEAL_SWAP)+
                  HistoryDealGetDouble(deal,DEAL_COMMISSION);
@@ -94,12 +98,40 @@ void ReportClosedDeal(const ulong deal)
    payload+="\"profit\":"+DoubleToString(profit,2)+",";
    payload+="\"points\":"+DoubleToString(points,1)+",";
    payload+="\"reason\":\""+reason+"\",";
-   payload+="\"closed_at\":"+IntegerToString(closedAt);
+   payload+="\"closed_at\":"+IntegerToString(closedAt)+",";
+   payload+="\"account_login\":"+IntegerToString((long)AccountInfoInteger(ACCOUNT_LOGIN))+",";
+   payload+="\"account_server\":\""+AccountInfoString(ACCOUNT_SERVER)+"\";
    payload+="}";
    string response; int code=0;
    if(!HttpRequest("POST","/bridge/trade-closed",payload,response,code))
       Print("AZZAM_VIP: trade-close report failed. HTTP=",code," response=",response);
 }
+void SyncAccountHistory()
+{
+   datetime toTime=TimeCurrent();
+   if(!HistorySelect(0,toTime))
+   {
+      Print("AZZAM_VIP: account history selection failed. Error=",GetLastError());
+      return;
+   }
+   int total=HistoryDealsTotal();
+   ulong tickets[];
+   ArrayResize(tickets,total);
+   for(int i=0;i<total;i++) tickets[i]=HistoryDealGetTicket(i);
+   int submitted=0;
+   for(int i=0;i<total;i++)
+   {
+      if(tickets[i]==0) continue;
+      long entry=(long)HistoryDealGetInteger(tickets[i],DEAL_ENTRY);
+      if(entry==DEAL_ENTRY_OUT || entry==DEAL_ENTRY_OUT_BY || entry==DEAL_ENTRY_INOUT)
+      {
+         ReportClosedDeal(tickets[i]);
+         submitted++;
+      }
+   }
+   Print("AZZAM_VIP: account-wide historical close sync scanned ",submitted," exit deals.");
+}
+
 void SetStagedTargets(const ulong positionId,const double target1,const double target2,const double target3)
 {
    if(positionId==0 || target1<=0 || target2<=0 || target3<=0) return;
