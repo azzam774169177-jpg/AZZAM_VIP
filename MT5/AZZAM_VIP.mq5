@@ -11,7 +11,7 @@ CTrade trade;
 
 input string BridgeBaseURL       = "https://azzam-vip.onrender.com";
 input string BridgeToken         = "";
-input long   AllowedLogin        = 28913842;
+input long   AllowedLogin        = 28913824;
 input string AllowedServer       = "Weltrade-Real";
 input string TradeSymbol         = "XAUUSD";
 input double FixedLot            = 0.01;
