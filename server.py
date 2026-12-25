@@ -693,9 +693,11 @@ def bridge_history_sync_complete():
     if payload.get("action") != "SYNC_RESULTS":
         return jsonify(ok=False, error="not_a_results_sync"), 400
     report = realized_results_now_message()
-    sent = send_telegram(REPORT_CHANNEL, report)
-    send_telegram(row["chat_id"], "تم تحديث سجل الحساب من MT5 وإرسال النتائج إلى القناة الخاصة ✅" if sent
-                  else "اكتملت القراءة، لكن تعذر إرسال التقرير إلى القناة الخاصة.")
+    # Deliver the report to the same chat that requested it (private chat or channel).
+    target_chat = str(row["chat_id"])
+    sent = send_telegram(target_chat, report)
+    if not sent:
+        send_telegram(target_chat, "اكتملت قراءة سجل MT5، لكن تعذر إرسال تقرير النتائج إلى هذه المحادثة.")
     with db() as con:
         con.execute("UPDATE commands SET status='completed',result=? WHERE id=?",
                     (json.dumps({"history_sync": True, "sent": sent}), command_id))
