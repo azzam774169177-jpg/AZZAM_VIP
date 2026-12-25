@@ -88,6 +88,11 @@ def init_db():
             id INTEGER PRIMARY KEY CHECK(id=1),
             next_seq INTEGER NOT NULL
         )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS trade_sequence_chats (
+            trade_seq INTEGER PRIMARY KEY,
+            chat_id TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        )""")
         con.execute("INSERT OR IGNORE INTO trade_serial_counter(id,next_seq) VALUES(1,0)")
         con.commit()
 
@@ -131,6 +136,10 @@ def enqueue(chat_id, payload):
             ).fetchone()["next_seq"]
             payload = dict(payload)
             payload["trade_seq"] = int(sequence)
+            con.execute(
+                "INSERT OR REPLACE INTO trade_sequence_chats(trade_seq,chat_id,created_at) VALUES(?,?,?)",
+                (int(sequence), str(chat_id), int(time.time()))
+            )
         elif payload.get("action") in {"CLOSE_TICKET", "MODIFY_SL", "MODIFY_TP", "MOVE_STOP", "PROTECT_ALL"}:
             sequence = int(payload.get("ticket", 0) or 0)
             if sequence > 0:
@@ -584,7 +593,18 @@ def bridge_trade_activated():
         "تم تفعيل الصفقة بنجاح ✅\n"
         f"🆔: {sequence}"
     )
-    sent = send_telegram(ALLOWED_CHAT, message) if ALLOWED_CHAT else False
+    with db() as con:
+        recipient = con.execute(
+            "SELECT chat_id FROM trade_sequence_chats WHERE trade_seq=?",
+            (sequence,)
+        ).fetchone()
+    target_chat = str(recipient["chat_id"]) if recipient else ALLOWED_CHAT
+    sent = send_telegram(target_chat, message) if target_chat else False
+    if not sent:
+        app.logger.error(
+            "Pending activation Telegram notification failed (trade_seq=%s, target_chat_present=%s)",
+            sequence, bool(target_chat)
+        )
     return jsonify(ok=True, sent=sent, trade_seq=sequence, order_ticket=order_ticket)
 
 
