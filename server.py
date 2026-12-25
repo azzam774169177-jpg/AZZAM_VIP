@@ -800,8 +800,10 @@ def send_daily_report(day_key):
         if not ALLOWED_CHAT:
             app.logger.error("Daily report skipped: TELEGRAM_ALLOWED_CHAT_ID is missing")
             return
-        message = _report_message("📊 الجرد اليومي لنتائج التداول",
-                                  datetime.strptime(day_key, "%Y-%m-%d").strftime("%Y/%m/%d"), rows)
+        report_date = datetime.strptime(day_key, "%Y-%m-%d")
+        weekday_names = ("الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد")
+        message = _report_message(f"📊 جرد نتائج يوم {weekday_names[report_date.weekday()]}",
+                                  report_date.strftime("%Y/%m/%d"), rows)
         if not send_telegram(ALLOWED_CHAT, message):
             app.logger.error("Daily report send failed for %s", day_key)
             return
