@@ -16,7 +16,7 @@ app = Flask(__name__)
 app.logger.setLevel("INFO")  # Ensure webhook setup diagnostics are visible in Render logs.
 DB_PATH = os.getenv("DATABASE_PATH", "azzam_vip.sqlite3")
 BRIDGE_TOKEN = os.getenv("BRIDGE_TOKEN", "")
-MT5_ALLOWED_LOGIN = int(os.getenv("MT5_ALLOWED_LOGIN", "28913842"))
+MT5_ALLOWED_LOGIN = int(os.getenv("MT5_ALLOWED_LOGIN", "28913824"))
 MT5_ALLOWED_SERVER = os.getenv("MT5_ALLOWED_SERVER", "Weltrade-Real").strip()
 TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 ALLOWED_CHAT = str(os.getenv("TELEGRAM_ALLOWED_CHAT_ID", "")).strip()
