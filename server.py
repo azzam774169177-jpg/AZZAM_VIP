@@ -393,10 +393,12 @@ def handle_update(update):
         )
         return
 
-    # Accept commands from the authorized private operator chat and the
-    # explicitly configured private report channel. Keep all other chats blocked.
+    # Allow the designated owner to operate the bot in their private chat.
+    # Keep the configured operator chat and report channel behavior unchanged.
     authorized_chats = {value for value in (ALLOWED_CHAT, REPORT_CHANNEL) if value}
-    if authorized_chats and chat_id not in authorized_chats:
+    sender_id = str((msg.get("from") or {}).get("id", ""))
+    is_owner_private_chat = chat.get("type") == "private" and sender_id == "8390954289"
+    if authorized_chats and chat_id not in authorized_chats and not is_owner_private_chat:
         send_telegram(chat_id, "غير مصرح لك باستخدام أوامر AZZAM_VIP في هذه المحادثة.")
         return
 
