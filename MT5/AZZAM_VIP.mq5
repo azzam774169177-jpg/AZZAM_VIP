@@ -656,5 +656,11 @@ void PollBridge()
    if(Contains(body,"\"command\":null")) return;
    long commandId=JsonLong(body,"id",0);
    if(commandId<=0) return;
+   // Terminal Global Variables persist across EA/terminal restarts. Claim each
+   // server command ID before execution so a repeated response cannot trade twice.
+   string commandKey="AZV_CMD_DONE_"+IntegerToString(commandId);
+   if(GlobalVariableCheck(commandKey)) return;
+   GlobalVariableSet(commandKey,(double)TimeLocal());
+   GlobalVariablesFlush();
    ProcessCommand(body,commandId);
 }
