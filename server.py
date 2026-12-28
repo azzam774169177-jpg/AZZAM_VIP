@@ -430,7 +430,19 @@ def telegram_webhook():
     if not expected or supplied != expected:
         return jsonify(ok=False), 403
     update = request.get_json(silent=True) or {}
+    update_id = update.get("update_id")
     try:
+        # Telegram may redeliver the same update. Claim it atomically before
+        # any reply or command enqueue so duplicate deliveries become no-ops.
+        if isinstance(update_id, int):
+            with db() as con:
+                cur = con.execute(
+                    "INSERT OR IGNORE INTO updates(update_id) VALUES(?)",
+                    (update_id,)
+                )
+                con.commit()
+                if cur.rowcount == 0:
+                    return jsonify(ok=True, duplicate=True)
         handle_update(update)
         return jsonify(ok=True)
     except Exception:
@@ -516,12 +528,15 @@ def health():
 @bridge_auth
 def bridge_next():
     with db() as con:
+        # Serialize pollers so one queued command cannot be handed to two EAs.
+        con.execute("BEGIN IMMEDIATE")
         row = con.execute(
             "SELECT id,payload FROM commands WHERE status='queued' ORDER BY id LIMIT 1"
         ).fetchone()
         if row is None:
+            con.commit()
             return jsonify(ok=True, command=None)
-        con.execute("UPDATE commands SET status='sent' WHERE id=?", (row["id"],))
+        con.execute("UPDATE commands SET status='sent' WHERE id=? AND status='queued'", (row["id"],))
         con.commit()
         payload = json.loads(row["payload"])
         # Flatten payload so the MT5 receiver can read action/fields at command root.
