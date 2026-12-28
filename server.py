@@ -456,12 +456,8 @@ def handle_update(update):
         send_telegram(chat_id, realized_points_message())
         return
     if error:
-        command_words = ("شراء", "بيع", "صفقة", "معلق", "استوب", "الاستوب",
-                         "هدف", "الهدف", "حجز", "تأمين", "خروج", "إغلاق",
-                         "إلغاء", "حالة", "رصيد", "الحساب", "تقرير",
-                         "النتائج المحققة الآن", "إيقاف الناسخ", "استئناف الناسخ")
-        if any(word in text_in for word in command_words):
-            send_telegram(chat_id, error)
+        # Silently ignore unknown or malformed commands. Users can request
+        # the command list explicitly with /help; do not send unsolicited errors.
         return
     command_id = enqueue(chat_id, payload)
     send_telegram(chat_id, f"تم استلام الأمر #{command_id}، بانتظار تأكيد منصة MT5.")
