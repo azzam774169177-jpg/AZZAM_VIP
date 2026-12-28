@@ -50,6 +50,12 @@ def init_db():
         con.execute("""CREATE TABLE IF NOT EXISTS updates (
             update_id INTEGER PRIMARY KEY
         )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS processed_messages (
+            chat_id TEXT NOT NULL,
+            message_id INTEGER NOT NULL,
+            processed_at INTEGER NOT NULL,
+            PRIMARY KEY(chat_id, message_id)
+        )""")
         con.execute("""CREATE TABLE IF NOT EXISTS closed_trades (
             deal_ticket TEXT PRIMARY KEY,
             position_ticket TEXT NOT NULL,
@@ -123,7 +129,10 @@ def send_telegram(chat_id, text, reply_markup=None):
         return True
     except requests.RequestException as exc:
         status = exc.response.status_code if exc.response is not None else "network"
-        app.logger.error("Telegram sendMessage failed (status=%s)", status)
+        detail = ""
+        if exc.response is not None:
+            detail = (exc.response.text or "")[:300]
+        app.logger.error("Telegram sendMessage failed (status=%s, detail=%s)", status, detail)
         return False
 
 
@@ -443,6 +452,21 @@ def telegram_webhook():
                 con.commit()
                 if cur.rowcount == 0:
                     return jsonify(ok=True, duplicate=True)
+        # Telegram can issue a new update_id when the same channel/message is
+        # edited. Never execute a trading command twice for one message_id.
+        msg = (update.get("message") or update.get("edited_message")
+               or update.get("channel_post") or update.get("edited_channel_post") or {})
+        chat_id = str((msg.get("chat") or {}).get("id", ""))
+        message_id = msg.get("message_id")
+        if chat_id and isinstance(message_id, int):
+            with db() as con:
+                cur = con.execute(
+                    "INSERT OR IGNORE INTO processed_messages(chat_id,message_id,processed_at) VALUES(?,?,?)",
+                    (chat_id, message_id, int(time.time()))
+                )
+                con.commit()
+                if cur.rowcount == 0:
+                    return jsonify(ok=True, duplicate_message=True)
         handle_update(update)
         return jsonify(ok=True)
     except Exception:
@@ -553,15 +577,19 @@ def bridge_result():
     if not isinstance(command_id, int) or result is None:
         return jsonify(ok=False, error="id and result are required"), 400
     with db() as con:
-        row = con.execute("SELECT chat_id FROM commands WHERE id=?", (command_id,)).fetchone()
+        row = con.execute("SELECT chat_id,status FROM commands WHERE id=?", (command_id,)).fetchone()
         if row is None:
             return jsonify(ok=False, error="command_not_found"), 404
-        con.execute("UPDATE commands SET status='completed',result=? WHERE id=?",
+        if row["status"] == "completed":
+            return jsonify(ok=True, duplicate=True)
+        con.execute("UPDATE commands SET status='completed',result=? WHERE id=? AND status!='completed'",
                     (json.dumps(result, ensure_ascii=False), command_id))
         con.commit()
     message = result.get("message", "تم استلام نتيجة MT5.") if isinstance(result, dict) else str(result)
-    send_telegram(row["chat_id"], message)
-    return jsonify(ok=True)
+    sent = send_telegram(row["chat_id"], message)
+    if not sent:
+        app.logger.error("MT5 command result stored but Telegram notification failed (command_id=%s)", command_id)
+    return jsonify(ok=True, sent=sent)
 
 
 @app.post("/bridge/trade-opened")
