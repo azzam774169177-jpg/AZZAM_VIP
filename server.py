@@ -709,6 +709,7 @@ def bridge_trade_closed():
         points = float(data["points"])
         closed_at = int(data["closed_at"])
         reason = str(data["reason"])[:24]
+        notify = bool(data.get("notify", True))
         account_login = int(data["account_login"])
         account_server = str(data["account_server"]).strip()
         if account_login != MT5_ALLOWED_LOGIN or account_server != MT5_ALLOWED_SERVER:
@@ -731,7 +732,7 @@ def bridge_trade_closed():
         inserted = cur.rowcount == 1
         con.commit()
 
-    if inserted and ALLOWED_CHAT:
+    if inserted and notify and ALLOWED_CHAT:
         icon = "🟢" if profit >= 0 else "🔴"
         outcome = "هدف" if reason == "TP" else ("استوب" if reason == "SL" else "إغلاق")
         with db() as con:
@@ -739,16 +740,21 @@ def bridge_trade_closed():
                 "SELECT trade_seq FROM trade_sequence_positions WHERE position_ticket=?",
                 (position_ticket,)
             ).fetchone()
-        serial_text = f"الصفقة رقم 🆔: {mapped['trade_seq']}\n" if mapped else ""
+        serial_text = f"الصفقة رقم 🆔: {mapped['trade_seq']}\\n" if mapped else ""
+        heading = (f"{icon} تم تحقيق الهدف بنجاح ✅" if reason == "TP"
+                   else f"{icon} تم إغلاق الصفقة — {outcome}")
         message = (
-            f"{icon} تم تحقيق الهدف بنجاح ✅\n" if reason == "TP" else f"{icon} تم إغلاق الصفقة — {outcome}\n"
+            f"{heading}\\n"
             f"{serial_text}"
-            f"📈 النقاط: {points:+.0f}\n"
+            f"📈 النقاط: {points:+.1f}\\n"
             f"💰 النتيجة: {profit:+.2f}$"
         )
-        send_telegram(ALLOWED_CHAT, message)
-    return jsonify(ok=True, inserted=inserted)
-
+        sent = send_telegram(ALLOWED_CHAT, message)
+        if not sent:
+            app.logger.error("VIP close notification was not delivered (deal_ticket=%s)", deal_ticket)
+    elif inserted and notify and not ALLOWED_CHAT:
+        app.logger.error("VIP close notification skipped: TELEGRAM_ALLOWED_CHAT_ID is empty (deal_ticket=%s)", deal_ticket)
+    return jsonify(ok=True, inserted=inserted, notification_requested=notify)
 
 
 @app.post("/bridge/history-sync-complete")
