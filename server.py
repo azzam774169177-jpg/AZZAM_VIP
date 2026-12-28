@@ -306,7 +306,10 @@ def parse_command(text):
         return {"action": "PAUSE"}, None
     if "استئناف الناسخ" in raw or "تشغيل الناسخ" in raw:
         return {"action": "RESUME"}, None
-    if "إغلاق جميع" in raw or "إغلاق الكل" in raw:
+    # Accept common Arabic hamza spellings and the exact channel button text.
+    close_text = raw.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
+    if ("إغلاق جميع" in raw or "إغلاق الكل" in raw
+            or "اغلاق جميع" in close_text or "اغلاق الكل" in close_text):
         return {"action": "CLOSE_ALL"}, None
     if "إغلاق شراء" in raw or "إغلاق صفقات الشراء" in raw or "إغلاق جميع صفقات الشراء" in raw:
         return {"action": "CLOSE_SIDE", "side": "BUY"}, None
