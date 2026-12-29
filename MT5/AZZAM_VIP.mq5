@@ -628,9 +628,9 @@ void ProcessCommand(const string json,const long commandId)
       }
       string profitSign=(netProfit>0.000001)?"+":"";
       string message="تم الإغلاق. الناجح: "+IntegerToString(closed)+"، الفاشل: "+IntegerToString(failed)+".";
-      message+="\\n💵 إجمالي الأرباح: +"+DoubleToString(grossProfit,2)+" $";
-      message+="\\n🔻 إجمالي الخسائر: -"+DoubleToString(grossLoss,2)+" $";
-      message+="\\n📊 صافي نتيجة الصفقات المغلقة: "+profitSign+DoubleToString(netProfit,2)+" $";
+      message+="\n💵 إجمالي الأرباح: +"+DoubleToString(grossProfit,2)+" $";
+      message+="\n🔻 إجمالي الخسائر: -"+DoubleToString(grossLoss,2)+" $";
+      message+="\n📊 صافي نتيجة الصفقات المغلقة: "+profitSign+DoubleToString(netProfit,2)+" $";
       SendResult(commandId,message);
       return;
    }
