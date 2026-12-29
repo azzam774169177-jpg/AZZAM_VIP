@@ -531,6 +531,23 @@ void ManageStagedProfit()
    }
 }
 
+double ClosedPositionNetProfit(const ulong positionId)
+{
+   if(positionId==0 || !HistorySelectByPosition(positionId)) return 0.0;
+   double net=0.0;
+   int totalDeals=HistoryDealsTotal();
+   for(int i=0;i<totalDeals;i++)
+   {
+      ulong deal=HistoryDealGetTicket(i);
+      if(deal==0) continue;
+      net+=HistoryDealGetDouble(deal,DEAL_PROFIT)
+          +HistoryDealGetDouble(deal,DEAL_SWAP)
+          +HistoryDealGetDouble(deal,DEAL_COMMISSION)
+          +HistoryDealGetDouble(deal,DEAL_FEE);
+   }
+   return net;
+}
+
 void ProcessCommand(const string json,const long commandId)
 {
    string action=UpperCase(JsonString(json,"action"));
@@ -589,15 +606,32 @@ void ProcessCommand(const string json,const long commandId)
    else if(action=="CLOSE_ALL" || action=="CLOSE_SIDE")
    {
       int closed=0,failed=0;
+      double grossProfit=0.0,grossLoss=0.0,netProfit=0.0;
       for(int i=PositionsTotal()-1;i>=0;i--)
       {
          ulong pos=PositionGetTicket(i);
          if(!IsOurPosition(pos)) continue;
          long type=PositionGetInteger(POSITION_TYPE);
          if(action=="CLOSE_SIDE" && !((side=="BUY" && type==POSITION_TYPE_BUY)||(side=="SELL" && type==POSITION_TYPE_SELL))) continue;
-         if(trade.PositionClose(pos)) closed++; else failed++;
+         ulong positionId=(ulong)PositionGetInteger(POSITION_IDENTIFIER);
+         bool closeOK=trade.PositionClose(pos);
+         uint closeCode=trade.ResultRetcode();
+         if(closeOK && (closeCode==TRADE_RETCODE_DONE || closeCode==TRADE_RETCODE_DONE_PARTIAL))
+         {
+            closed++;
+            double tradeNet=ClosedPositionNetProfit(positionId);
+            netProfit+=tradeNet;
+            if(tradeNet>0.0) grossProfit+=tradeNet;
+            else if(tradeNet<0.0) grossLoss+=MathAbs(tradeNet);
+         }
+         else failed++;
       }
-      SendResult(commandId,"تم الإغلاق. الناجح: "+IntegerToString(closed)+"، الفاشل: "+IntegerToString(failed)+".");
+      string profitSign=(netProfit>0.000001)?"+":"";
+      string message="تم الإغلاق. الناجح: "+IntegerToString(closed)+"، الفاشل: "+IntegerToString(failed)+".";
+      message+="\\n💵 إجمالي الأرباح: +"+DoubleToString(grossProfit,2)+" $";
+      message+="\\n🔻 إجمالي الخسائر: -"+DoubleToString(grossLoss,2)+" $";
+      message+="\\n📊 صافي نتيجة الصفقات المغلقة: "+profitSign+DoubleToString(netProfit,2)+" $";
+      SendResult(commandId,message);
       return;
    }
    else if(action=="CLOSE_TICKET")
