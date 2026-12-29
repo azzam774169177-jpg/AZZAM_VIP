@@ -626,11 +626,19 @@ void ProcessCommand(const string json,const long commandId)
          }
          else failed++;
       }
+      // Report ONLY positions captured and closed by this command. Per AZZAM convention,
+      // one USD net P/L equals one result point; no account-history totals are queried here.
+      double grossProfitPoints=grossProfit;
+      double grossLossPoints=grossLoss;
+      double netPoints=netProfit;
       string profitSign=(netProfit>0.000001)?"+":"";
-      string message="تم الإغلاق. الناجح: "+IntegerToString(closed)+"، الفاشل: "+IntegerToString(failed)+".";
-      message+="\n💵 إجمالي الأرباح: +"+DoubleToString(grossProfit,2)+" $";
-      message+="\n🔻 إجمالي الخسائر: -"+DoubleToString(grossLoss,2)+" $";
-      message+="\n📊 صافي نتيجة الصفقات المغلقة: "+profitSign+DoubleToString(netProfit,2)+" $";
+      string pointSign=(netPoints>0.000001)?"+":"";
+      string message="🎯 تم تنفيذ إغلاق الصفقات ✅";
+      message+="\nتم الإغلاق. الناجح: "+IntegerToString(closed)+"، الفاشل: "+IntegerToString(failed)+".";
+      message+="\n\n📊 نتيجة الصفقات التي أُغلقت الآن فقط:";
+      message+="\n🟢 إجمالي الربح: +"+DoubleToString(grossProfitPoints,2)+" نقطة ($"+DoubleToString(grossProfit,2)+")";
+      message+="\n🔻 إجمالي الخسارة: -"+DoubleToString(grossLossPoints,2)+" نقطة ($"+DoubleToString(grossLoss,2)+")";
+      message+="\n💰 صافي النتيجة: "+pointSign+DoubleToString(netPoints,2)+" نقطة ("+profitSign+DoubleToString(netProfit,2)+" $)";
       SendResult(commandId,message);
       return;
    }
