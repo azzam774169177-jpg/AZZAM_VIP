@@ -732,28 +732,47 @@ def bridge_trade_closed():
         inserted = cur.rowcount == 1
         con.commit()
 
-    if inserted and notify and ALLOWED_CHAT:
-        icon = "🟢" if profit >= 0 else "🔴"
-        outcome = "هدف" if reason == "TP" else ("استوب" if reason == "SL" else "إغلاق")
+    if inserted and notify:
+        # Deliver the close result to the same Telegram chat/channel that issued
+        # the original trade command. Do not rely only on the global admin chat.
         with db() as con:
             mapped = con.execute(
-                "SELECT trade_seq FROM trade_sequence_positions WHERE position_ticket=?",
+                """SELECT p.trade_seq, c.chat_id
+                   FROM trade_sequence_positions AS p
+                   JOIN trade_sequence_chats AS c ON c.trade_seq=p.trade_seq
+                   WHERE p.position_ticket=?
+                   ORDER BY p.updated_at DESC
+                   LIMIT 1""",
                 (position_ticket,)
             ).fetchone()
-        serial_text = f"الصفقة رقم 🆔: {mapped['trade_seq']}\\n" if mapped else ""
-        heading = (f"{icon} تم تحقيق الهدف بنجاح ✅" if reason == "TP"
-                   else f"{icon} تم إغلاق الصفقة — {outcome}")
+
+        target_chat = str(mapped["chat_id"]) if mapped else ALLOWED_CHAT
+        trade_seq = int(mapped["trade_seq"]) if mapped else 0
+        icon = "🟢" if profit >= 0 else "🔴"
+        if reason == "TP":
+            outcome = "تحقيق الهدف 🎯"
+        elif reason == "SL":
+            outcome = "إغلاق عند الاستوب 🛑"
+        else:
+            outcome = "إغلاق الصفقة يدوياً/آلياً"
+
+        serial_text = f"الصفقة رقم 🆔: {trade_seq}\\n" if trade_seq > 0 else ""
         message = (
-            f"{heading}\\n"
+            f"{icon} نتيجة الصفقة — {outcome}\\n"
             f"{serial_text}"
+            f"📌 الاتجاه: {'شراء' if side == 'BUY' else 'بيع'}\\n"
+            f"📥 الدخول: {entry_price:.2f}\\n"
+            f"📤 الإغلاق: {close_price:.2f}\\n"
+            f"📦 اللوت: {volume:.2f}\\n"
             f"📈 النقاط: {points:+.1f}\\n"
-            f"💰 النتيجة: {profit:+.2f}$"
+            f"💰 النتيجة الفعلية: {profit:+.2f}$"
         )
-        sent = send_telegram(ALLOWED_CHAT, message)
+        sent = send_telegram(target_chat, message) if target_chat else False
         if not sent:
-            app.logger.error("VIP close notification was not delivered (deal_ticket=%s)", deal_ticket)
-    elif inserted and notify and not ALLOWED_CHAT:
-        app.logger.error("VIP close notification skipped: TELEGRAM_ALLOWED_CHAT_ID is empty (deal_ticket=%s)", deal_ticket)
+            app.logger.error(
+                "VIP close notification failed (deal_ticket=%s, mapped_trade_seq=%s, target_chat_present=%s)",
+                deal_ticket, trade_seq, bool(target_chat)
+            )
     return jsonify(ok=True, inserted=inserted, notification_requested=notify)
 
 
