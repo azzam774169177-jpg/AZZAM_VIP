@@ -268,6 +268,8 @@ def parse_command(text):
 
     if "النتائج المحققة الآن" in raw:
         return {"action": "RESULTS_NOW"}, None
+    if "ملخص نتائج القناة الآن" in raw:
+        return {"action": "CHANNEL_RESULTS_NOW"}, None
 
     if "إجمالي النقاط" in raw or "مجموع النقاط" in raw or "النقاط المحققة" in raw:
         return {"action": "POINTS"}, None
@@ -450,6 +452,9 @@ def handle_update(update):
         return
 
     payload, error = parse_command(text_in)
+    if not error and payload and payload.get("action") == "CHANNEL_RESULTS_NOW":
+        send_telegram(chat_id, channel_results_now_message())
+        return
     if not error and payload and payload.get("action") == "RESULTS_NOW":
         # Ask the connected MT5 terminal for a fresh account-wide history scan.
         command_id = enqueue(chat_id, {"action": "SYNC_RESULTS"})
@@ -855,17 +860,17 @@ def _report_message(title, period, rows):
         "",
         "━━━━━━━━━━━━━━",
         "",
-        f"🟢 نقاط الربح: {positive_points:.1f}",
+        f"🟢 إجمالي نقاط الربح: {positive_points:.0f} نقطة",
         "",
-        f"🔴 نقاط الخسارة: {negative_points:.1f}",
+        f"🔴 إجمالي نقاط الخسارة: -{negative_points:.0f} نقطة",
         "",
-        f"🏆 صافي النقاط: {net_points:+.1f}",
+        f"🏆 صافي النتائج: {net_points:+.0f} نقطة",
         "",
-        f"💰 إجمالي الأرباح: {gross_profit:.2f}$",
+        f"💰 إجمالي الربح: {gross_profit:.0f}$",
         "",
-        f"💸 إجمالي الخسائر: {gross_loss:.2f}$",
+        f"💸 إجمالي الخسارة: -{gross_loss:.0f}$",
         "",
-        f"💎 صافي النتيجة: {net:+.2f}$",
+        f"🏆 صافي الأرباح: {net:+.0f}$",
         "",
         "━━━━━━━━━━━━━━",
         "",
@@ -875,7 +880,7 @@ def _report_message(title, period, rows):
         "",
         f"❌ الصفقات الخاسرة: {losses}",
         "",
-        f"🎯 نسبة النجاح: {rate:.1f}%",
+        f"🎯 نسبة النجاح: {rate:.0f}%",
         "",
         f"🟢 صفقات الشراء: {buys}",
         "",
@@ -891,22 +896,38 @@ def _report_message(title, period, rows):
     return "\n".join(lines)
 
 
+def channel_trade_rows(con, where_sql, params):
+    return con.execute(
+        """SELECT DISTINCT ct.side,ct.profit,ct.points,ct.position_ticket,ct.closed_at
+           FROM closed_trades AS ct
+           JOIN trade_sequence_positions AS tsp ON tsp.position_ticket=ct.position_ticket
+           JOIN trade_sequence_chats AS tsc ON tsc.trade_seq=tsp.trade_seq
+           WHERE tsc.chat_id=? AND """ + where_sql + " ORDER BY ct.closed_at",
+        (REPORT_CHANNEL, *params)
+    ).fetchall()
+
+
+def channel_results_now_message():
+    tz = timezone(timedelta(hours=3))
+    today = datetime.now(tz).date().isoformat()
+    with db() as con:
+        rows = channel_trade_rows(con, "ct.day_key=?", (today,))
+    return _report_message("📊 ملخص نتائج القناة الآن", "نتائج اليوم — صفقات AZZAM_VIP في القناة فقط", rows)
+
+
 def send_daily_report(day_key):
     with db() as con:
         if con.execute("SELECT 1 FROM daily_reports WHERE day_key=?", (day_key,)).fetchone():
             return
-        rows = con.execute(
-            """SELECT side,profit,points,position_ticket FROM closed_trades
-               WHERE day_key=? ORDER BY closed_at""", (day_key,)
-        ).fetchall()
-        if not ALLOWED_CHAT:
-            app.logger.error("Daily report skipped: TELEGRAM_ALLOWED_CHAT_ID is missing")
+        rows = channel_trade_rows(con, "ct.day_key=?", (day_key,))
+        if not REPORT_CHANNEL:
+            app.logger.error("Daily report skipped: TELEGRAM_CHANNEL_ID is missing")
             return
         report_date = datetime.strptime(day_key, "%Y-%m-%d")
         weekday_names = ("الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد")
         message = _report_message(f"📊 جرد نتائج يوم {weekday_names[report_date.weekday()]}",
                                   report_date.strftime("%Y/%m/%d"), rows)
-        if not send_telegram(ALLOWED_CHAT, message):
+        if not send_telegram(REPORT_CHANNEL, message):
             app.logger.error("Daily report send failed for %s", day_key)
             return
         con.execute("INSERT OR IGNORE INTO daily_reports(day_key,sent_at) VALUES(?,?)",
@@ -961,17 +982,13 @@ def send_weekly_report(now=None):
     with db() as con:
         if con.execute("SELECT 1 FROM weekly_reports WHERE week_key=?", (week_key,)).fetchone():
             return
-        rows = con.execute(
-            """SELECT side,profit,points,position_ticket FROM closed_trades
-               WHERE closed_at>=? AND closed_at<? ORDER BY closed_at""",
-            (start_ts, end_ts)
-        ).fetchall()
-        if not ALLOWED_CHAT:
-            app.logger.error("Weekly report skipped: TELEGRAM_ALLOWED_CHAT_ID is missing")
+        rows = channel_trade_rows(con, "ct.closed_at>=? AND ct.closed_at<?", (start_ts, end_ts))
+        if not REPORT_CHANNEL:
+            app.logger.error("Weekly report skipped: TELEGRAM_CHANNEL_ID is missing")
             return
         period = f"من {week_start.strftime('%Y/%m/%d')} إلى {(week_end - timedelta(days=1)).strftime('%Y/%m/%d')}"
         message = _report_message("📚 الجرد الأسبوعي لنتائج التداول", period, rows)
-        if not send_telegram(ALLOWED_CHAT, message):
+        if not send_telegram(REPORT_CHANNEL, message):
             app.logger.error("Weekly report send failed for %s", week_key)
             return
         con.execute("INSERT OR IGNORE INTO weekly_reports(week_key,sent_at) VALUES(?,?)",
@@ -991,17 +1008,13 @@ def send_monthly_report(now=None):
     with db() as con:
         if con.execute("SELECT 1 FROM monthly_reports WHERE month_key=?", (month_key,)).fetchone():
             return
-        rows = con.execute(
-            """SELECT side,profit,points,position_ticket FROM closed_trades
-               WHERE closed_at>=? AND closed_at<? ORDER BY closed_at""",
-            (start_ts, end_ts)
-        ).fetchall()
-        if not ALLOWED_CHAT:
-            app.logger.error("Monthly report skipped: TELEGRAM_ALLOWED_CHAT_ID is missing")
+        rows = channel_trade_rows(con, "ct.closed_at>=? AND ct.closed_at<?", (start_ts, end_ts))
+        if not REPORT_CHANNEL:
+            app.logger.error("Monthly report skipped: TELEGRAM_CHANNEL_ID is missing")
             return
         period = f"{last_month_start.strftime('%Y/%m/%d')} إلى {(last_month_end - timedelta(days=1)).strftime('%Y/%m/%d')}"
         message = _report_message("🏆 الجرد الشهري وحصاد الأداء", period, rows)
-        if not send_telegram(ALLOWED_CHAT, message):
+        if not send_telegram(REPORT_CHANNEL, message):
             app.logger.error("Monthly report send failed for %s", month_key)
             return
         con.execute("INSERT OR IGNORE INTO monthly_reports(month_key,sent_at) VALUES(?,?)",
